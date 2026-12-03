@@ -70,6 +70,7 @@ def supervise(command: list[str], log_path: Path, budget: float, env: dict) -> d
         worker = subprocess.Popen(
             command, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True
         )
+        grace = 2.0
         try:
             process = psutil.Process(worker.pid)
             last_update = started
@@ -84,6 +85,7 @@ def supervise(command: list[str], log_path: Path, budget: float, env: dict) -> d
                 peak = max(peak, used)
                 critical = mac and mac.pressure() == PRESSURE_CRITICAL
                 if used > budget * 2**30 or critical:
+                    grace = 0.1
                     reason = "critical macOS pressure" if critical else "worker budget exceeded"
                     raise RuntimeError(f"Memory guard: {reason} (peak {peak / 2**30:.2f} GiB)")
                 if time.monotonic() - last_update >= 30:
@@ -96,7 +98,7 @@ def supervise(command: list[str], log_path: Path, budget: float, env: dict) -> d
             if worker.returncode:
                 raise RuntimeError(f"Worker exited {worker.returncode}; see {log_path}")
         finally:
-            stop_worker(worker, grace=0.1)
+            stop_worker(worker, grace=grace)
     return {
         "wall_seconds": time.monotonic() - started,
         "peak_worker_gib": peak / 2**30,

@@ -202,13 +202,36 @@ def test_memory_budget_stops_worker_and_preserves_log(monkeypatch, tmp_path):
     monkeypatch.setattr(audio_tts.subprocess, "Popen", lambda *args, **kwargs: worker)
     monkeypatch.setattr(psutil, "Process", lambda pid: process)
     monkeypatch.setattr(
-        audio_tts, "stop_worker", lambda worker, **kwargs: stopped.append(worker.pid)
+        audio_tts,
+        "stop_worker",
+        lambda worker, **kwargs: stopped.append((worker.pid, kwargs["grace"])),
     )
     log = tmp_path / "worker.log"
     with pytest.raises(RuntimeError, match="worker budget exceeded"):
         audio_tts.supervise(["fake"], log, 0.5, {})
-    assert stopped == [42]
+    assert stopped == [(42, 0.1)]
     assert log.exists()
+
+
+def test_ordinary_cancellation_allows_worker_cleanup(monkeypatch, tmp_path):
+    import psutil
+
+    def cancelled():
+        raise KeyboardInterrupt
+
+    worker = SimpleNamespace(pid=42, poll=cancelled)
+    stopped = []
+    monkeypatch.setattr(audio_tts, "macos_memory", lambda: None)
+    monkeypatch.setattr(audio_tts.subprocess, "Popen", lambda *args, **kwargs: worker)
+    monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace())
+    monkeypatch.setattr(
+        audio_tts,
+        "stop_worker",
+        lambda worker, **kwargs: stopped.append((worker.pid, kwargs["grace"])),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        audio_tts.supervise(["fake"], tmp_path / "worker.log", 8, {})
+    assert stopped == [(42, 2.0)]
 
 
 def test_critical_pressure_checked_even_if_process_disappears(monkeypatch, tmp_path):

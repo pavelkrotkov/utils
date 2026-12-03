@@ -260,10 +260,29 @@ def test_macos_sensor_error_is_not_normal_pressure(fake_mac):
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS memory ABI")
 def test_native_macos_footprint_and_pressure():
-    mac = resources.MacMemory()
-    assert mac.pressure() in (1, 2, 4)
-    before = mac.footprint(os.getpid())
-    data = bytearray(16 * 1024**2)
-    assert mac.footprint(os.getpid()) >= before + 12 * 1024**2
-    assert mac.footprint(2**30) == 0
-    assert data[0] == 0
+    # A reused malloc arena is already charged to this process's footprint.
+    # Start fresh and touch the pages so prior tests/zero-page mappings cannot
+    # hide the allocation whose accounting this native ABI check exercises.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import os
+from audio_resources import MacMemory
+mac = MacMemory()
+assert mac.pressure() in (1, 2, 4)
+before = mac.footprint(os.getpid())
+data = bytearray(16 * 1024**2)
+for offset in range(0, len(data), 4096):
+    data[offset] = 1
+assert mac.footprint(os.getpid()) >= before + 12 * 1024**2
+assert mac.footprint(2**30) == 0
+assert data[0] == 1
+""",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr

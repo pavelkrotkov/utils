@@ -92,6 +92,8 @@ including Metal/compressed allocations on macOS. Default budget is 8 GiB; critic
 system pressure stops the worker, while warning pressure remains advisory. Guards
 can overshoot between samples and are not hard GPU/OS quotas. `--memory-gib` changes
 the budget. MLX peak allocator memory is reported separately from physical footprint.
+Ordinary cancellation allows two seconds for cleanup; memory emergencies use a
+100 ms termination grace.
 The worker limits MLX's reusable free-buffer cache to 256 MiB, leaving active
 tensors and checkpoint precision unchanged. This avoids retaining desktop RAM for
 discarded inference intermediates between allocations.
