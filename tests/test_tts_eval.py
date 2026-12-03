@@ -333,6 +333,8 @@ def test_sub_window_speech_keeps_duration_and_silence_is_rejected(tmp_path):
         capture_output=True,
     ).stdout
     assert len(decoded) / (48000 * 4) == pytest.approx(0.25, abs=1 / 48000)
+    measured = audio_tts.measure_loudness(output, analysis_padding=1)
+    assert float(measured["input_i"]) == pytest.approx(-18, abs=0.2)
     with pytest.raises(ValueError, match="silent or invalid"):
         audio_tts.normalize(silence, tmp_path / "silent.mp3")
     assert not (tmp_path / "silent.mp3").exists()

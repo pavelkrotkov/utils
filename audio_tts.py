@@ -172,12 +172,12 @@ def measure_loudness(source: Path, analysis_padding: float = 0) -> dict:
 
 
 def normalize(source: Path, output: Path) -> dict:
-    """Two-pass EBU R128; analysis-only padding handles sub-window utterances."""
+    """Two-pass EBU R128; temporary padding handles sub-window utterances."""
     stats = measure_loudness(source)
     padding = 0
     if not math.isfinite(float(stats["input_i"])) and math.isfinite(float(stats["input_tp"])):
-        # R128's 400ms gate cannot measure shorter clips. Pad only the analysis;
-        # the actual listening copy receives neither padding nor extra samples.
+        # R128's 400ms gate cannot measure shorter clips. Extend both passes;
+        # trim the temporary padding before encoding the listening copy.
         padding = 1
         stats = measure_loudness(source, analysis_padding=padding)
     if not all(
@@ -190,6 +190,26 @@ def normalize(source: Path, output: Path) -> dict:
         f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
         f"offset={stats['target_offset']}"
     )
+    if padding:
+        duration = float(
+            run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    str(source),
+                ],
+                capture_output=True,
+                text=True,
+            ).stdout
+        )
+        # Both passes must see the same padded signal. Trim only after gain
+        # application so loudnorm does not fall back on an unmeasurable clip.
+        filters = f"apad=pad_dur={padding},{filters},atrim=duration={duration:.9f}"
     media(
         [
             "-i",
@@ -217,8 +237,8 @@ def synthesize(args):
     if not math.isfinite(args.memory_gib) or args.memory_gib <= 0:
         raise ValueError("--memory-gib must be positive and finite")
     if not prepare:
-        if not shutil.which("ffmpeg"):
-            raise ValueError("ffmpeg is required")
+        if not all(shutil.which(binary) for binary in ("ffmpeg", "ffprobe")):
+            raise ValueError("ffmpeg and ffprobe are required")
         if args.output.suffix.lower() != ".mp3":
             raise ValueError("Output must end in .mp3")
         if not math.isfinite(args.speed) or args.speed <= 0:
