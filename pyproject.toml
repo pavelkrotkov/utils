@@ -57,6 +57,8 @@ exclude = [
     "audio_transcribe_vibevoice.py",
     "audio_transcribe_whisper.py",
     "audio_transcript.py",
+    # Native MLX/F5 worker is installed and validated in its isolated macOS projects.
+    "tts_eval/worker.py",
     "pdf_convert_llamaparse.py",
     "test_audio_common.py",
     "TranscriptionLauncher/Scripts/generate_icon.py",

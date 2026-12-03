@@ -1,0 +1,119 @@
+# Local TTS evaluation on Apple Silicon
+
+Spanish first; English/Breeze testing is deferred. Listening determines the final
+quality ranking. Automated timing and memory measurements do not establish voice
+quality, text fidelity, pronunciation, or a Castilian accent.
+
+## Install
+
+Requires Apple Silicon macOS, `uv`, and `ffmpeg` (`brew install ffmpeg`). Python
+dependencies and interpreters are managed exclusively with uv. Two independent
+projects avoid changing the transcription tools' dependencies:
+
+```bash
+uv sync --frozen --project tts_eval/environments/mlx --python 3.12
+uv sync --frozen --project tts_eval/environments/f5 --python 3.12
+uv run audio_tts.py prepare --model ming
+uv run audio_tts.py prepare --model reverb
+uv run audio_tts.py prepare --model qwen
+uv run audio_tts.py prepare --model f5
+```
+
+Preparation downloads into the shared Hugging Face cache and loads one model at a
+time. Its JSON record pins the cached model revision and absolute snapshot path.
+Keep that cache in place. Generation uses that snapshot with Hugging Face and
+Transformers offline flags set; no hosted inference or text upload is used.
+Preparation may download auxiliary tokenizers/codecs. The locked uv environments
+must already be installed before generating offline.
+
+| CLI model | Checkpoint/runtime | Voices and limitations |
+| --- | --- | --- |
+| `qwen` | Qwen3-TTS 1.7B Base BF16 / MLX-Audio 0.6.9 | Requires reference audio + transcript; no presets; numeric speed unsupported |
+| `qwen-native` | Qwen3-TTS 1.7B CustomVoice BF16 / MLX-Audio 0.6.9 | Optional additional download; named voices such as Ryan; no cloning; numeric speed unsupported |
+| `ming` | Ming 3.0 0.5B BF16 / MLX-Audio 0.6.9 | Native generation and acoustic-prompt cloning; built-in voice IDs; numeric speed unsupported |
+| `f5` | Juanfa F5-Spanish MLX / f5-tts-mlx 0.2.6 | Requires reference + transcript; original checkpoint precision; 32 RK4 steps; speed via duration estimate |
+| `reverb` | nativ-community Reverb BF16 / MLX-Audio 0.6.9 | Bundled FP32 Higgs codec; presets and cloning; native numeric speed |
+
+The handoff's MLX-Audio >=0.6.1 requirement matters: older Ming prompt contracts
+can produce incorrect words. We pin 0.6.9. Reverb now has a native MLX port, so
+PyTorch/MPS is unnecessary here. Reverb's presets in this port are
+`standard_male`, `angry_male`, and `sensual_female`; they are not certified
+Castilian Spanish voices. F5's card has conflicting license statements (metadata
+CC BY-NC 4.0, body CC0); consult upstream before redistributing its outputs.
+Reverb weights are CC BY-NC 4.0. No winner is implied by upstream benchmark claims.
+
+## Generate
+
+Text files and transcripts are UTF-8. Output directories are created, but existing
+MP3s/run directories are never overwritten. `--language es-ES` requests Spanish;
+the backends receive their supported Spanish code, which does not guarantee accent.
+
+```bash
+uv run audio_tts.py generate --model ming --text-file story.txt \
+  --language es-ES --speed 1 -o tts-runs/ming/native.mp3
+uv run audio_tts.py generate --model reverb --text-file story.txt \
+  --voice standard_male -o tts-runs/reverb/native.mp3
+uv run audio_tts.py generate --model qwen --text-file story.txt \
+  --reference-audio reference.wav --reference-text reference.txt \
+  -o tts-runs/qwen/clone.mp3
+```
+
+Use the same 3–10 second single-speaker recording and exact transcript for every
+cloning model, without `--voice`. References are resampled to mono 24 kHz; retain
+their provenance and distinguish human references from synthetic ones. Synthetic
+references evaluate prompt transfer, not human voice-cloning quality. F5 has no
+native preset and Qwen Base has none; do not substitute a hidden English prompt.
+
+All backends receive identical bounded text segments (default 350 characters).
+Segmentation preserves all words and punctuation, including an unterminated final
+sentence. Each worker loads once and synthesizes all segments on the same thread.
+This is a segmented long-form test: it does not establish single-context long-form
+stability. Check joins and cross-segment voice consistency by listening. F5 rejects
+durations beyond its context limit rather than silently clipping them. Qwen/Ming
+also have token limits; an audio file alone does not establish that every word was
+spoken. The per-segment input text is retained for fidelity review.
+
+One global TTS lock prevents concurrent evaluation models across environments and
+worktrees. The parent samples aggregate worker physical footprint every 200 ms,
+including Metal/compressed allocations on macOS. Default budget is 8 GiB; critical
+system pressure stops the worker, while warning pressure remains advisory. Guards
+can overshoot between samples and are not hard GPU/OS quotas. `--memory-gib` changes
+the budget. MLX peak allocator memory is reported separately from physical footprint.
+
+## Outputs and listening
+
+`sample.mp3` is a two-pass EBU R128 normalized listening copy (-18 LUFS, -2 dBTP
+target). `sample.run/` retains original float WAV, individual chunks, reference,
+configuration, worker log, timing/memory metrics, revision, hashes and loudness
+measurements. Failed inference leaves `failure.json` and partial chunks for diagnosis.
+Generation time excludes model load and MP3 processing; RTF = generation seconds /
+audio seconds (lower is faster). Wall time includes worker startup/load. Downloads
+are measured during preparation, not included in inference RTF.
+
+```bash
+uv run audio_tts.py blind tts-runs/ming/native.mp3 \
+  tts-runs/reverb/native.mp3 -o tts-runs/blind-native
+```
+
+Blind exports use randomized neutral names and strip identifying metadata. The
+mapping is saved outside the listening folder as `blind-native-key.json`. Keep it
+closed until after scoring the supplied `ratings.csv` (1–5, higher is better;
+for artifacts score freedom from artifacts). Compare matching texts and speeds;
+keep native and shared-reference cloning trials separate. Score naturalness,
+pronunciation, prosody, Castilian accent, fidelity, consistency, and artifacts.
+Listen for missing/repeated words, names, dialogue, unusual pauses, clipped endings,
+noise, and voice drift. Test speed 0.85/1/1.15 where supported. Preserve failures in
+the benchmark table; never assign a listening score from ASR or timing alone.
+
+`tts-runs/` is ignored: do not publish the user's story, reference, audio, or blind
+key in the PR. See `BENCHMARK.md` for this Mac's measured results.
+
+## Verified upstream references
+
+- [MLX-Audio](https://github.com/Neywa-Labs/mlx-audio)
+- [Qwen Base](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16)
+- [Ming BF16 and minimum version](https://huggingface.co/mlx-community/Ming-3.0-tts-0.5B-bf16)
+- [F5 Spanish checkpoint](https://huggingface.co/Juanfa/F5-Spanish-MLX-Compat)
+- [F5 MLX implementation](https://github.com/lucasnewman/f5-tts-mlx)
+- [Reverb upstream](https://github.com/software-mansion-labs/Reverb-TTS)
+- [Native MLX Reverb contracts](https://github.com/Neywa-Labs/mlx-audio/tree/main/mlx_audio/tts/models/reverb)
