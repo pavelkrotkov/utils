@@ -28,7 +28,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from audio_resources import PRESSURE_CRITICAL, configure_threads, macos_memory, stop_worker
+from audio_resources import (
+    PRESSURE_CRITICAL,
+    configure_threads,
+    macos_memory,
+    prepare_signals,
+    stop_worker,
+)
 from tts_eval.common import MODELS, split_text
 
 ROOT = Path(__file__).resolve().parent
@@ -68,17 +74,18 @@ def supervise(command: list[str], log_path: Path, budget: float, env: dict) -> d
             process = psutil.Process(worker.pid)
             last_update = started
             while worker.poll() is None:
+                processes = []
                 with contextlib.suppress(psutil.NoSuchProcess):
                     processes = [process, *process.children(recursive=True)]
-                    used = 0
-                    for child in processes:
-                        with contextlib.suppress(psutil.NoSuchProcess):
-                            used += mac.footprint(child.pid) if mac else child.memory_info().rss
-                    peak = max(peak, used)
-                    critical = mac and mac.pressure() == PRESSURE_CRITICAL
-                    if used > budget * 2**30 or critical:
-                        reason = "critical macOS pressure" if critical else "worker budget exceeded"
-                        raise RuntimeError(f"Memory guard: {reason} (peak {peak / 2**30:.2f} GiB)")
+                used = 0
+                for child in processes:
+                    with contextlib.suppress(psutil.NoSuchProcess):
+                        used += mac.footprint(child.pid) if mac else child.memory_info().rss
+                peak = max(peak, used)
+                critical = mac and mac.pressure() == PRESSURE_CRITICAL
+                if used > budget * 2**30 or critical:
+                    reason = "critical macOS pressure" if critical else "worker budget exceeded"
+                    raise RuntimeError(f"Memory guard: {reason} (peak {peak / 2**30:.2f} GiB)")
                 if time.monotonic() - last_update >= 30:
                     print(
                         f"INFO: Working; elapsed {time.monotonic() - started:.0f}s, peak {peak / 2**30:.2f} GiB",
@@ -124,7 +131,12 @@ def normalize(source: Path, output: Path) -> dict:
         capture_output=True,
         text=True,
     ).stderr
-    stats = json.loads(measurement[measurement.rfind("{") : measurement.rfind("}") + 1])
+    try:
+        stats = json.loads(measurement[measurement.rfind("{") : measurement.rfind("}") + 1])
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"ffmpeg loudnorm produced no valid statistics: {measurement[-500:]}"
+        ) from exc
     if not all(
         math.isfinite(float(stats[k])) for k in ("input_i", "input_tp", "input_lra", "input_thresh")
     ):
@@ -168,11 +180,11 @@ def synthesize(args):
             raise ValueError("Output must end in .mp3")
         if not math.isfinite(args.speed) or args.speed <= 0:
             raise ValueError("Speed must be positive and finite")
-        if args.speed != 1 and args.model in ("qwen", "qwen-native", "ming"):
+        if args.speed != 1 and (args.model.startswith("qwen") or args.model == "ming"):
             raise ValueError("This backend ignores numeric speed; use speed 1.0")
         if bool(args.reference_audio) != bool(args.reference_text):
             raise ValueError("Provide both --reference-audio and --reference-text")
-        if args.model in ("qwen", "f5") and not args.reference_audio:
+        if args.model in ("qwen", "qwen-8bit", "f5") and not args.reference_audio:
             raise ValueError("This model requires a reference recording and exact transcript")
         if args.reference_audio and (args.voice or args.model == "qwen-native"):
             raise ValueError("Use a cloning model without --voice when providing a reference")
@@ -242,12 +254,12 @@ def synthesize(args):
         str(directory / "config.json"),
     ]
     # The lock is global across worktrees and model environments, not model-specific.
-    lock_path = Path(tempfile.gettempdir()) / f"utils-tts-{os.getuid()}.lock"
-    with lock_path.open("w") as lock:
+    lock_path = Path(tempfile.gettempdir()) / f"utils-audio-{os.getuid()}.lock"
+    with lock_path.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise RuntimeError("Another local TTS model is already running") from exc
+            raise RuntimeError("Another local audio model is already running") from exc
         try:
             metrics = supervise(command, directory / "worker.log", args.memory_gib, env)
         except BaseException as exc:
@@ -375,8 +387,13 @@ def parser():
 
 def main():
     args = parser().parse_args()
+    if args.command in ("prepare", "generate"):
+        prepare_signals()
     try:
         args.action(args)
+    except KeyboardInterrupt:
+        print("ERROR: Cancelled; worker stopped", file=sys.stderr)
+        raise SystemExit(130) from None
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc

@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from common import MODELS
+from common import MODELS, f5_duration_frames
 
 
 def main():
@@ -24,7 +24,7 @@ def main():
         from f5_tts_mlx.utils import fetch_from_hub
 
         snapshot = fetch_from_hub(MODELS[name]) if config["prepare"] else Path(config["model_path"])
-        # 0.2.6's factory accepts only Hub IDs. Scope its path resolver to the
+        # 0.1.9's factory accepts only Hub IDs. Scope its path resolver to the
         # pinned local snapshot; do not mutate Hub refs or redownload weights.
         original_resolver = cfm.fetch_from_hub
         try:
@@ -62,21 +62,26 @@ def main():
         if rms <= 1e-6:
             raise ValueError("Reference audio is silent")
         reference = reference * max(1, 0.1 / rms)
+    verbalizer = None
+    if name == "reverb":
+        from verbalis import Verbalizer
+
+        verbalizer = Verbalizer("es")
     mx.random.seed(config["seed"])
     generated = []
     for index, text in enumerate(config["chunks"]):
         start = time.monotonic()
+        model_text = text
+        if verbalizer is not None:
+            # Native MLX does not include upstream Reverb's required verbalizer.
+            model_text = " ".join(
+                verbalizer.process(text).translate(str.maketrans("", "", "()[]{}")).split()
+            )
         if name == "f5":
             # Explicit duration avoids a missing/English duration predictor.
             # Include reference frames, then trim them exactly as upstream does.
             ref_text = config["reference_text"]
-            ref_frames = reference.shape[0] // 256
-            duration = ref_frames + int(
-                ref_frames
-                * len(text.encode("utf-8"))
-                / len(ref_text.encode("utf-8"))
-                / config["speed"]
-            )
+            duration = f5_duration_frames(reference.shape[0], ref_text, text, config["speed"])
             if duration >= 4096:
                 raise ValueError("F5 duration exceeds its 4096-frame limit; reduce --chunk-chars")
             wave, _ = model.sample(
@@ -92,7 +97,7 @@ def main():
             audio, rate = np.array(wave, dtype=np.float32), 24000
         else:
             options = {
-                "text": text,
+                "text": model_text,
                 "lang_code": "spanish" if name.startswith("qwen") else "es",
                 "speed": config["speed"],
             }
@@ -100,6 +105,8 @@ def main():
                 options.update(
                     ref_audio=config["reference_audio"], ref_text=config["reference_text"]
                 )
+                if verbalizer is not None:
+                    options["ref_text"] = verbalizer.process(config["reference_text"])
             elif config.get("voice"):
                 options["voice"] = config["voice"]
             if name.startswith("qwen") or name == "ming":
@@ -126,6 +133,7 @@ def main():
                 "index": index,
                 "file": filename,
                 "text": text,
+                "model_text": model_text,
                 "generation_seconds": time.monotonic() - start,
                 "audio_seconds": len(audio) / rate,
             }

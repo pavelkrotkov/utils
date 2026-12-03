@@ -3,11 +3,12 @@
 import json
 import shutil
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
 import audio_tts
-from tts_eval.common import split_text
+from tts_eval.common import f5_duration_frames, split_text
 
 
 @pytest.mark.parametrize(
@@ -30,7 +31,13 @@ def test_overlong_word_is_rejected_instead_of_lost():
         split_text("a" * 61, 60)
 
 
-@pytest.mark.parametrize("model", ["qwen", "ming"])
+def test_f5_tiny_utterance_has_samples_after_reference_trim():
+    samples = 24000 * 5 + 255
+    frames = f5_duration_frames(samples, "Referencia larga " * 1000, "Sí", 100)
+    assert frames * 256 > samples
+
+
+@pytest.mark.parametrize("model", ["qwen", "qwen-8bit", "ming"])
 def test_unsupported_speed_rejected_before_loading(model, monkeypatch, tmp_path):
     monkeypatch.setattr(audio_tts.sys, "platform", "darwin")
     monkeypatch.setattr(audio_tts.os, "uname", lambda: type("U", (), {"machine": "arm64"})())
@@ -110,3 +117,47 @@ def test_empty_blind_set_does_not_create_directory(tmp_path):
     with pytest.raises(ValueError):
         args.action(args)
     assert not (tmp_path / "blind").exists()
+
+
+def test_memory_budget_stops_worker_and_preserves_log(monkeypatch, tmp_path):
+    import psutil
+
+    worker = SimpleNamespace(pid=42, poll=lambda: None)
+    process = SimpleNamespace(
+        children=lambda **kwargs: [], memory_info=lambda: SimpleNamespace(rss=2**30)
+    )
+    stopped = []
+    monkeypatch.setattr(audio_tts, "macos_memory", lambda: None)
+    monkeypatch.setattr(audio_tts.subprocess, "Popen", lambda *args, **kwargs: worker)
+    monkeypatch.setattr(psutil, "Process", lambda pid: process)
+    monkeypatch.setattr(
+        audio_tts, "stop_worker", lambda worker, **kwargs: stopped.append(worker.pid)
+    )
+    log = tmp_path / "worker.log"
+    with pytest.raises(RuntimeError, match="worker budget exceeded"):
+        audio_tts.supervise(["fake"], log, 0.5, {})
+    assert stopped == [42]
+    assert log.exists()
+
+
+def test_critical_pressure_checked_even_if_process_disappears(monkeypatch, tmp_path):
+    import psutil
+
+    worker = SimpleNamespace(pid=42, poll=lambda: None)
+
+    def children(**kwargs):
+        raise psutil.NoSuchProcess(42)
+
+    pressure = iter([1, 1, 4])
+    stopped = []
+    monkeypatch.setattr(
+        audio_tts, "macos_memory", lambda: SimpleNamespace(pressure=lambda: next(pressure))
+    )
+    monkeypatch.setattr(audio_tts.subprocess, "Popen", lambda *args, **kwargs: worker)
+    monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(children=children))
+    monkeypatch.setattr(
+        audio_tts, "stop_worker", lambda worker, **kwargs: stopped.append(worker.pid)
+    )
+    with pytest.raises(RuntimeError, match="critical macOS pressure"):
+        audio_tts.supervise(["fake"], tmp_path / "worker.log", 8, {})
+    assert stopped == [42]

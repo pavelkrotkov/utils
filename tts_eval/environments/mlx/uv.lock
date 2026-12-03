@@ -335,6 +335,7 @@ dependencies = [
     { name = "mlx-audio", extra = ["tts"] },
     { name = "psutil" },
     { name = "soundfile" },
+    { name = "verbalis" },
 ]
 
 [package.metadata]
@@ -342,6 +343,7 @@ requires-dist = [
     { name = "mlx-audio", extras = ["tts"], specifier = "==0.6.9" },
     { name = "psutil", specifier = ">=7" },
     { name = "soundfile", specifier = ">=0.13" },
+    { name = "verbalis", specifier = "==0.1.1" },
 ]
 
 [[package]]
@@ -1038,4 +1040,19 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/e3/05/b17359e1cefb4f909b5e40b1b90a496d987258916dbbf88e842c729f510e/urllib3-2.8.0.tar.gz", hash = "sha256:63bf2ead4c879426ebf22ef2a781eeb4aa3b4ae798a0435506f8687fd5bb9b63", size = 458972, upload-time = "2026-09-15T19:29:36.253Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/92/9d/c4e665119135114480843e7ab388fa94d8480650450e6f8e26b70d323a4c/urllib3-2.8.0-py3-none-any.whl", hash = "sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3", size = 135717, upload-time = "2026-09-15T19:29:34.577Z" },
+]
+
+[[package]]
+name = "verbalis"
+version = "0.1.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/8a/2b/0c9b12e93d5de32b1b2297aeec7265bfcae37657d7f4d4e32a89eaedf34e/verbalis-0.1.1.tar.gz", hash = "sha256:d38f5a6c4f2fd5192b50a7818fed9570a7515ff04b00f1ed5877d3d46af63fcd", size = 239274, upload-time = "2026-11-03T12:39:42.398Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f0/56/237ce55ceaad804190a064a05e2ff928c6ff8a44de0185389b1f2383d9a2/verbalis-0.1.1-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:4d384ba410e3c9065c1decfa9431d02ff38f071b1e646075c9cda04595777ea9", size = 1158848, upload-time = "2026-11-03T12:39:30.907Z" },
+    { url = "https://files.pythonhosted.org/packages/33/b4/1162b9bf70bd2cb0a746101b7645314e0dafe3fa746e4332b7264109fbbb/verbalis-0.1.1-cp312-abi3-macosx_11_0_x86_64.whl", hash = "sha256:0afeaa4b4c91db8f864097d342347c44e2ae00034cf7090598c52c7f97f5d911", size = 1232922, upload-time = "2026-11-03T12:39:32.487Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/e7/f3342b33cafe0e690d6ad0451d50db7ea3728ad14882da52f41fd29a8137/verbalis-0.1.1-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4d0f0ec4d81d5ee85330fc5f822ee38249f912d0512087e62007fae7e7b5bf68", size = 1010724, upload-time = "2026-11-03T12:39:34.152Z" },
+    { url = "https://files.pythonhosted.org/packages/22/90/ddbf4f8ad044fa5f77e8c73aaa2dd7bf5532d95fc433fd8b96445093c323/verbalis-0.1.1-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:f6ef20c12c1776cb174cd942b468d2aefbf84578a570671a79ba67ab7cca67cd", size = 1130355, upload-time = "2026-11-03T12:39:35.732Z" },
+    { url = "https://files.pythonhosted.org/packages/37/b5/504623963057bdb7ed7eb3da90afdc51893cbb2971ae1c74b47572203d6d/verbalis-0.1.1-cp312-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:5cc3d38bb2006c4befad7efe8bc4b722636e1bd684a9e32c3f918dd32ff399fa", size = 1150873, upload-time = "2026-11-03T12:39:37.357Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/a6/dc0ab98999a617c3af3e07705878924601d5f10977a9da7574d9f3f34b47/verbalis-0.1.1-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:29c5855a50b34bcc01bdb9df5b71c893cb45a834ac2c403b3f8d5d7e9d4790ed", size = 1254596, upload-time = "2026-11-03T12:39:39.097Z" },
+    { url = "https://files.pythonhosted.org/packages/de/7a/f0c843f2c3331ae43a3697c3ffad4337bb2502f02467ebd021fc3dd77569/verbalis-0.1.1-cp312-abi3-win_amd64.whl", hash = "sha256:c76b2a7b77e0a574593dfcc8ecf4df38b9e8801cf3bd07dac3acd15ee07ca3a7", size = 1159078, upload-time = "2026-11-03T12:39:40.957Z" },
 ]

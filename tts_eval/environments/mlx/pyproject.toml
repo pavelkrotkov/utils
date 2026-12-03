@@ -2,4 +2,9 @@
 name = "local-tts-mlx"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["mlx-audio[tts]==0.6.9", "soundfile>=0.13", "psutil>=7"]
+dependencies = [
+    "mlx-audio[tts]==0.6.9",
+    "soundfile>=0.13",
+    "psutil>=7",
+    "verbalis==0.1.1",
+]
