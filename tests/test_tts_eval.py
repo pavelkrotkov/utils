@@ -60,6 +60,35 @@ def test_unsupported_speed_rejected_before_loading(model, monkeypatch, tmp_path)
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("transcript", ["", " \n\t"])
+def test_empty_clone_transcript_is_rejected_before_worker_launch(transcript, monkeypatch, tmp_path):
+    monkeypatch.setattr(audio_tts.sys, "platform", "darwin")
+    monkeypatch.setattr(audio_tts.os, "uname", lambda: SimpleNamespace(machine="arm64"))
+    monkeypatch.setattr(audio_tts.shutil, "which", lambda name: "/fake/ffmpeg")
+    text = tmp_path / "text.txt"
+    text.write_text("Una frase para el ensayo.", encoding="utf-8")
+    reference_text = tmp_path / "reference.txt"
+    reference_text.write_text(transcript, encoding="utf-8")
+    args = audio_tts.parser().parse_args(
+        [
+            "generate",
+            "--model",
+            "f5",
+            "--text-file",
+            str(text),
+            "--reference-audio",
+            str(tmp_path / "reference.wav"),
+            "--reference-text",
+            str(reference_text),
+            "-o",
+            str(tmp_path / "sample.mp3"),
+        ]
+    )
+    with pytest.raises(ValueError, match="Reference transcript is empty"):
+        args.action(args)
+    assert not (tmp_path / "sample.run").exists()
+
+
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
 def test_normalize_and_blind_export_strip_identifying_metadata(tmp_path):
     original = tmp_path / "original.wav"
@@ -106,6 +135,31 @@ def test_normalize_and_blind_export_strip_identifying_metadata(tmp_path):
     key = json.loads((tmp_path / "blind-key.json").read_text())
     assert set(key.values()) == {str(first), str(second)}
     assert sorted(key) == ["sample-01.mp3", "sample-02.mp3"]
+
+    def audio_hash(path):
+        return subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-v",
+                "error",
+                "-i",
+                str(path),
+                "-map",
+                "0:a:0",
+                "-c:a",
+                "copy",
+                "-f",
+                "hash",
+                "-hash",
+                "sha256",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
     for name in key:
         metadata = subprocess.run(
             [
@@ -122,30 +176,6 @@ def test_normalize_and_blind_export_strip_identifying_metadata(tmp_path):
             check=True,
         ).stdout
         assert "Secret model" not in metadata
-
-        def audio_hash(path):
-            return subprocess.run(
-                [
-                    "ffmpeg",
-                    "-nostdin",
-                    "-v",
-                    "error",
-                    "-i",
-                    str(path),
-                    "-map",
-                    "0:a:0",
-                    "-c:a",
-                    "copy",
-                    "-f",
-                    "hash",
-                    "-hash",
-                    "sha256",
-                    "-",
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout
 
         assert audio_hash(tmp_path / "blind" / name) == audio_hash(key[name])
     ratings = (tmp_path / "blind" / "ratings.csv").read_text().splitlines()
