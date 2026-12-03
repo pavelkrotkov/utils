@@ -234,6 +234,8 @@ def synthesize(args):
     if sys.platform != "darwin" or os.uname().machine != "arm64":
         raise ValueError("These environments require Apple Silicon macOS")
     prepare = args.command == "prepare"
+    if prepare and args.vocoder_revision and args.model != "f5":
+        raise ValueError("--vocoder-revision applies only to f5")
     if not math.isfinite(args.memory_gib) or args.memory_gib <= 0:
         raise ValueError("--memory-gib must be positive and finite")
     if not prepare:
@@ -282,6 +284,8 @@ def synthesize(args):
         }
         if prepare:
             config["model_path"] = MODELS[args.model]
+            config["revision"] = args.revision
+            config["vocoder_revision"] = args.vocoder_revision
         else:
             config["model_path"] = record["snapshot_path"]
             if args.model == "f5":
@@ -437,6 +441,11 @@ def parser():
         s.add_argument("--model", choices=MODELS, required=True)
         s.add_argument("--models-dir", type=Path, default=Path("tts-runs/models"))
         s.add_argument("--memory-gib", type=float, default=8)
+        if command == "prepare":
+            s.add_argument(
+                "--revision", help="Exact model commit SHA to restore a recorded benchmark"
+            )
+            s.add_argument("--vocoder-revision", help="Exact Vocos commit SHA (F5 only)")
         if command == "generate":
             s.add_argument("--text-file", type=Path, required=True)
             s.add_argument(

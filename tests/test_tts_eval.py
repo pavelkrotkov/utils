@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -255,6 +256,46 @@ def test_busy_model_lock_does_not_reserve_output(monkeypatch, tmp_path):
             args.action(args)
     assert not (tmp_path / "sample.run").exists()
     assert not (tmp_path / "sample.mp3").exists()
+
+
+@pytest.mark.parametrize("model", ["qwen", "qwen-8bit", "qwen-native", "ming", "reverb", "f5"])
+def test_prepare_forwards_recorded_model_and_vocoder_revisions(model, monkeypatch, tmp_path):
+    monkeypatch.setattr(audio_tts.sys, "platform", "darwin")
+    monkeypatch.setattr(audio_tts.os, "uname", lambda: SimpleNamespace(machine="arm64"))
+    monkeypatch.setattr(audio_tts.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    def prepare(command, log_path, budget, env, **kwargs):
+        config = json.loads(Path(command[-1]).read_text())
+        assert config["revision"] == "model-commit"
+        assert config["vocoder_revision"] == ("codec-commit" if model == "f5" else None)
+        worker = {"snapshot_path": str(tmp_path / "snapshots/model-commit")}
+        if model == "f5":
+            worker.update(
+                vocoder_model_id="lucasnewman/vocos-mel-24khz",
+                vocoder_snapshot_path=str(tmp_path / "snapshots/codec-commit"),
+                vocoder_revision="codec-commit",
+            )
+        audio_tts.write_json(Path(config["directory"]) / "worker.json", worker)
+        return {}
+
+    monkeypatch.setattr(audio_tts, "supervise", prepare)
+    command = [
+        "prepare",
+        "--model",
+        model,
+        "--models-dir",
+        str(tmp_path / "models"),
+        "--revision",
+        "model-commit",
+    ]
+    if model == "f5":
+        command += ["--vocoder-revision", "codec-commit"]
+    args = audio_tts.parser().parse_args(command)
+    args.action(args)
+    record = json.loads((tmp_path / "models" / f"{model}.json").read_text())
+    assert record["revision"] == "model-commit"
+    if model == "f5":
+        assert record["vocoder_revision"] == "codec-commit"
 
 
 @pytest.mark.parametrize("fail", [False, True])

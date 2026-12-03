@@ -58,12 +58,27 @@ def main():
         validate_ming_voice(config.get("voice"))
     # Keep model loading, evaluation and inference on this same thread (MLX streams).
     if name == "f5":
-        from f5_tts_mlx.utils import fetch_from_hub
         from huggingface_hub import snapshot_download
 
-        snapshot = fetch_from_hub(MODELS[name]) if config["prepare"] else Path(config["model_path"])
+        snapshot = (
+            Path(
+                snapshot_download(
+                    MODELS[name],
+                    revision=config.get("revision"),
+                    allow_patterns=["model.safetensors", "duration_v2.safetensors", "*.txt"],
+                )
+            )
+            if config["prepare"]
+            else Path(config["model_path"])
+        )
         vocoder_snapshot = (
-            Path(snapshot_download(F5_VOCODER, allow_patterns=["*.yaml", "*.safetensors"]))
+            Path(
+                snapshot_download(
+                    F5_VOCODER,
+                    revision=config.get("vocoder_revision"),
+                    allow_patterns=["*.yaml", "*.safetensors"],
+                )
+            )
             if config["prepare"]
             else Path(config["vocoder_path"])
         )
@@ -73,7 +88,7 @@ def main():
         from mlx_audio.tts.utils import load_model
         from mlx_audio.utils import get_model_path
 
-        snapshot = get_model_path(config["model_path"])
+        snapshot = get_model_path(config["model_path"], revision=config.get("revision"))
         model = load_model(str(snapshot))
         package = "mlx-audio"
     mx.eval(model.parameters())

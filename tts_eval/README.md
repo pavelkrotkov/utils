@@ -23,6 +23,17 @@ Preparation downloads into the shared Hugging Face cache and loads one model at 
 time. Its JSON record pins the cached model revision and absolute snapshot path.
 F5's separate Vocos model is also recorded and loaded by exact snapshot path;
 refreshing the shared cache's `main` reference does not change a prepared run.
+To reproduce a recorded run on a fresh machine, pass the recorded model commit
+as `prepare --revision SHA`. For F5, also pass `--vocoder-revision SHA`. For example:
+
+```bash
+uv run audio_tts.py prepare --model f5 \
+  --revision fa96fe1e5308f88a0ce16b97c8c47a33e40f3eb7 \
+  --vocoder-revision ee89d00fac94b61e1235e0869f3e8d49711b7484
+```
+
+All measured model revisions are listed in `BENCHMARK.md`; choosing no revision
+prepares the current upstream default for a new evaluation.
 Keep that cache in place. Generation uses that snapshot with Hugging Face and
 Transformers offline flags set; no hosted inference or text upload is used.
 Preparation may download auxiliary tokenizers/codecs. The locked uv environments
