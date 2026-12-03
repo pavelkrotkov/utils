@@ -14,6 +14,10 @@ def main():
     import numpy as np
     import soundfile as sf
 
+    # MLX otherwise retains freed buffers up to its much larger memory limit.
+    # Bound reusable cache without changing weights, active tensors or precision.
+    allocator = mx if hasattr(mx, "set_cache_limit") else mx.metal
+    allocator.set_cache_limit(256 * 1024**2)
     config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     output = Path(config["directory"])
     name = config["model"]
@@ -24,12 +28,12 @@ def main():
         from f5_tts_mlx.utils import fetch_from_hub
 
         snapshot = fetch_from_hub(MODELS[name]) if config["prepare"] else Path(config["model_path"])
-        # 0.1.9's factory accepts only Hub IDs. Scope its path resolver to the
+        # 0.2.5's factory accepts only Hub IDs. Scope its path resolver to the
         # pinned local snapshot; do not mutate Hub refs or redownload weights.
         original_resolver = cfm.fetch_from_hub
         try:
             cfm.fetch_from_hub = lambda *args, **kwargs: snapshot
-            model = cfm.F5TTS.from_pretrained(MODELS[name])
+            model = cfm.F5TTS.from_pretrained(MODELS[name], convert_weights=True)
         finally:
             cfm.fetch_from_hub = original_resolver
         package = "f5-tts-mlx"
@@ -48,7 +52,10 @@ def main():
         "mlx_version": importlib.metadata.version("mlx"),
         "load_seconds": time.monotonic() - started,
         "snapshot_path": str(snapshot),
+        "mlx_cache_limit_mib": 256,
     }
+    if name == "f5":
+        details["sampler"] = {"steps": 32, "method": "euler"}
     (output / "worker.json").write_text(json.dumps(details, indent=2), encoding="utf-8")
     if config["prepare"]:
         return
@@ -89,7 +96,7 @@ def main():
                 text=[ref_text + " " + text],
                 duration=duration,
                 steps=32,
-                method="rk4",
+                method="euler",
                 seed=config["seed"] + index,
             )
             wave = wave[reference.shape[0] :]
@@ -139,12 +146,12 @@ def main():
             }
         )
         details["chunks"] = generated
-        details["mlx_peak_gib"] = mx.get_peak_memory() / 2**30
+        details["mlx_peak_gib"] = allocator.get_peak_memory() / 2**30
         (output / "worker.json").write_text(
             json.dumps(details, indent=2, ensure_ascii=False), encoding="utf-8"
         )
         print(f"INFO: Segment {index + 1}/{len(config['chunks'])} complete", flush=True)
-        mx.clear_cache()
+        allocator.clear_cache()
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ must already be installed before generating offline.
 | `qwen-8bit` | Same Qwen Base at 8-bit / MLX-Audio 0.6.9 | Explicit memory fallback after BF16 resource failure; independently labeled results |
 | `qwen-native` | Qwen3-TTS 1.7B CustomVoice BF16 / MLX-Audio 0.6.9 | Optional additional download; named voices such as Ryan; no cloning; numeric speed unsupported |
 | `ming` | Ming 3.0 0.5B BF16 / MLX-Audio 0.6.9 | Native generation and acoustic-prompt cloning; built-in voice IDs; numeric speed unsupported |
-| `f5` | Juanfa F5-Spanish MLX / f5-tts-mlx 0.1.9 | Requires reference + transcript; original checkpoint precision; 32 RK4 steps; speed via duration estimate |
+| `f5` | Juanfa F5-Spanish MLX / f5-tts-mlx 0.2.5, MLX 0.22.1 | Requires reference + transcript; original checkpoint precision; 32 Euler steps; speed via duration estimate |
 | `reverb` | nativ-community Reverb BF16 / MLX-Audio 0.6.9 | Bundled FP32 Higgs codec; presets and cloning; native numeric speed |
 
 The handoff's MLX-Audio >=0.6.1 requirement matters: older Ming prompt contracts
@@ -42,10 +42,15 @@ PyTorch/MPS is unnecessary here. Reverb's presets in this port are
 Castilian Spanish voices. F5's card has conflicting license statements (metadata
 CC BY-NC 4.0, body CC0); consult upstream before redistributing its outputs.
 Reverb weights are CC BY-NC 4.0. No winner is implied by upstream benchmark claims.
-F5 0.1.9 matches this Spanish checkpoint's original architecture and
+F5 0.2.5 matches this Spanish checkpoint's original architecture and
 `model.safetensors` name; 0.2.6 expects the newer `model_v1.safetensors` and is
 incompatible with this checkpoint. The adapter resolves a pinned snapshot locally
 without changing cached weight names or converting them to a different architecture.
+Its published safetensors contain PyTorch EMA keys/layout, so the loader's
+`convert_weights=True` mapping is required; the mapped weights retain their precision.
+F5's sampler also requires MLX's older scalar-shape conversion API, so only its
+separate environment pins MLX 0.22.1. Sampling uses the original F5 project's
+[32-step Euler default](https://github.com/SWivid/F5-TTS/blob/main/src/f5_tts/infer/utils_infer.py).
 The native Reverb adapter runs upstream's required local Verbalis Spanish text
 normalization (including numbers and abbreviations), and records both the original
 segment and the normalized model input for fidelity review.
@@ -87,6 +92,9 @@ including Metal/compressed allocations on macOS. Default budget is 8 GiB; critic
 system pressure stops the worker, while warning pressure remains advisory. Guards
 can overshoot between samples and are not hard GPU/OS quotas. `--memory-gib` changes
 the budget. MLX peak allocator memory is reported separately from physical footprint.
+The worker limits MLX's reusable free-buffer cache to 256 MiB, leaving active
+tensors and checkpoint precision unchanged. This avoids retaining desktop RAM for
+discarded inference intermediates between allocations.
 
 ## Outputs and listening
 
