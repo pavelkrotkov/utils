@@ -1,10 +1,15 @@
 """Portable tests for text fidelity, input rejection and listening exports."""
 
+import contextlib
 import fcntl
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
+import time
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -294,6 +299,114 @@ def test_ming_rejects_voice_that_adapter_would_ignore(monkeypatch):
         validate_ming_voice("Ryan")
     validate_ming_voice("US_James")
     validate_ming_voice(None)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_sub_window_speech_keeps_duration_and_silence_is_rejected(tmp_path):
+    tone, silence = tmp_path / "tone.wav", tmp_path / "silence.wav"
+    for source, path in [
+        ("sine=frequency=440:duration=0.25", tone),
+        ("anullsrc=r=48000:cl=mono:d=0.25", silence),
+    ]:
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", source, str(path)],
+            check=True,
+        )
+    output = tmp_path / "short.mp3"
+    stats = audio_tts.normalize(tone, output)
+    assert stats["analysis_padding_seconds"] == 1
+    decoded = subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-i",
+            str(output),
+            "-f",
+            "f32le",
+            "-acodec",
+            "pcm_f32le",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    assert len(decoded) / (48000 * 4) == pytest.approx(0.25, abs=1 / 48000)
+    with pytest.raises(ValueError, match="silent or invalid"):
+        audio_tts.normalize(silence, tmp_path / "silent.mp3")
+    assert not (tmp_path / "silent.mp3").exists()
+
+
+@pytest.mark.parametrize("mode", ["parent-killed", "cancel-during-launch"])
+def test_model_lock_lifetime_and_launch_cancellation(mode, monkeypatch, tmp_path):
+    import psutil
+
+    ready = tmp_path / "worker-pid"
+    code = """
+import os, signal, subprocess, sys, time
+from pathlib import Path
+import audio_tts
+mode, directory = sys.argv[1:]
+audio_tts.tempfile.gettempdir = lambda: directory
+audio_tts.macos_memory = lambda: None
+audio_tts.prepare_signals()
+original = subprocess.Popen
+def launch(*args, **kwargs):
+    worker = original(*args, **kwargs)
+    Path(directory, "worker-pid").write_text(str(worker.pid))
+    if mode == "cancel-during-launch":
+        os.kill(os.getpid(), signal.SIGTERM)
+    return worker
+audio_tts.subprocess.Popen = launch
+worker_code = (
+    "import os,signal,sys,time; from pathlib import Path; "
+    "signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGINT,signal.SIGTERM,signal.SIGHUP]); "
+    "os.fstat(int(sys.argv[1])); Path(sys.argv[2]).write_text(str(os.getpid())); time.sleep(30)"
+)
+with audio_tts.model_lock() as lock:
+    try:
+        audio_tts.supervise(
+            ["uv", "run", "--no-project", "--python", sys.executable, "python", "-c", worker_code,
+             str(lock.fileno()), str(Path(directory, "worker-ready"))],
+            Path(directory, "log"), 1, os.environ.copy(), lock_fd=lock.fileno(),
+        )
+    except KeyboardInterrupt:
+        raise SystemExit(130)
+"""
+    parent = subprocess.Popen([sys.executable, "-c", code, mode, str(tmp_path)], cwd=audio_tts.ROOT)
+    worker_pid = None
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ready.exists()
+        worker_pid = int(ready.read_text())
+        monkeypatch.setattr(audio_tts.tempfile, "gettempdir", lambda: str(tmp_path))
+        if mode == "parent-killed":
+            child_ready = tmp_path / "worker-ready"
+            while not child_ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert child_ready.exists(), (tmp_path / "log").read_text()
+            parent.kill()
+            parent.wait(timeout=5)
+            with pytest.raises(RuntimeError, match="already running"), audio_tts.model_lock():
+                pass
+        else:
+            assert parent.wait(timeout=10) == 130
+            assert (
+                not psutil.pid_exists(worker_pid)
+                or psutil.Process(worker_pid).status() == psutil.STATUS_ZOMBIE
+            )
+            with audio_tts.model_lock():
+                pass
+    finally:
+        if parent.poll() is None:
+            parent.terminate()
+            parent.wait(timeout=5)
+        if worker_pid is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(worker_pid, signal.SIGKILL)
 
 
 def test_memory_budget_stops_worker_and_preserves_log(monkeypatch, tmp_path):

@@ -92,8 +92,10 @@ also have token limits; an audio file alone does not establish that every word w
 spoken. The per-segment input text is retained for fidelity review.
 
 One global TTS lock prevents concurrent evaluation models across environments and
-worktrees. The parent samples aggregate worker physical footprint every 200 ms,
-including Metal/compressed allocations on macOS. Default budget is 8 GiB; critical
+worktrees. The worker inherits the lock descriptor so abrupt supervisor loss does
+not allow a second model to start while the first worker is still alive. The
+parent samples aggregate worker physical footprint every 200 ms, including
+Metal/compressed allocations on macOS. Default budget is 8 GiB; critical
 system pressure stops the worker, while warning pressure remains advisory. Guards
 can overshoot between samples and are not hard GPU/OS quotas. `--memory-gib` changes
 the budget. MLX peak allocator memory is reported separately from physical footprint.
@@ -112,6 +114,9 @@ measurements. Failed inference leaves `failure.json` and partial chunks for diag
 Generation time excludes model load and MP3 processing; RTF = generation seconds /
 audio seconds (lower is faster). Wall time includes worker startup/load. Downloads
 are measured during preparation, not included in inference RTF.
+For audible clips shorter than the R128 measurement window, one second of silence
+is added to the analysis pass only. The MP3 preserves the original clip duration;
+the benchmark records the analysis padding. Silent input is rejected.
 
 ```bash
 uv run audio_tts.py blind tts-runs/ming/native.mp3 \

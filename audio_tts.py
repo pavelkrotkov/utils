@@ -21,6 +21,7 @@ import math
 import os
 import random
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,7 @@ from typing import Any
 
 from audio_resources import (
     PRESSURE_CRITICAL,
+    SIGNALS,
     configure_threads,
     macos_memory,
     prepare_signals,
@@ -61,10 +63,12 @@ def model_lock():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError("Another local audio model is already running") from exc
-        yield
+        yield lock
 
 
-def supervise(command: list[str], log_path: Path, budget: float, env: dict) -> dict:
+def supervise(
+    command: list[str], log_path: Path, budget: float, env: dict, lock_fd: int | None = None
+) -> dict:
     """Sample physical footprint outside inference; stop on critical pressure."""
     import psutil
 
@@ -79,11 +83,20 @@ def supervise(command: list[str], log_path: Path, budget: float, env: dict) -> d
     peak = 0
     started = time.monotonic()
     with log_path.open("w", encoding="utf-8") as log:
-        worker = subprocess.Popen(
-            command, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=ROOT, start_new_session=True
-        )
+        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+        worker = None
         grace = 2.0
         try:
+            worker = subprocess.Popen(
+                command,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=env,
+                cwd=ROOT,
+                pass_fds=() if lock_fd is None else (lock_fd,),
+                start_new_session=True,
+            )
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
             process = psutil.Process(worker.pid)
             last_update = started
             while worker.poll() is None:
@@ -110,7 +123,12 @@ def supervise(command: list[str], log_path: Path, budget: float, env: dict) -> d
             if worker.returncode:
                 raise RuntimeError(f"Worker exited {worker.returncode}; see {log_path}")
         finally:
-            stop_worker(worker, grace=grace)
+            signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+            try:
+                if worker is not None:
+                    stop_worker(worker, grace=grace)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
     return {
         "wall_seconds": time.monotonic() - started,
         "peak_worker_gib": peak / 2**30,
@@ -125,8 +143,8 @@ def media(command: list[str]):
     )
 
 
-def normalize(source: Path, output: Path) -> dict:
-    """Two-pass EBU R128, preserving the original float WAV beside the MP3."""
+def measure_loudness(source: Path, analysis_padding: float = 0) -> dict:
+    filters = f"apad=pad_dur={analysis_padding}," if analysis_padding else ""
     measurement = run(
         [
             "ffmpeg",
@@ -137,7 +155,7 @@ def normalize(source: Path, output: Path) -> dict:
             "-i",
             str(source),
             "-af",
-            "loudnorm=I=-18:TP=-2:LRA=11:print_format=json",
+            filters + "loudnorm=I=-18:TP=-2:LRA=11:print_format=json",
             "-f",
             "null",
             "-",
@@ -146,11 +164,22 @@ def normalize(source: Path, output: Path) -> dict:
         text=True,
     ).stderr
     try:
-        stats = json.loads(measurement[measurement.rfind("{") : measurement.rfind("}") + 1])
+        return json.loads(measurement[measurement.rfind("{") : measurement.rfind("}") + 1])
     except json.JSONDecodeError as exc:
         raise ValueError(
             f"ffmpeg loudnorm produced no valid statistics: {measurement[-500:]}"
         ) from exc
+
+
+def normalize(source: Path, output: Path) -> dict:
+    """Two-pass EBU R128; analysis-only padding handles sub-window utterances."""
+    stats = measure_loudness(source)
+    padding = 0
+    if not math.isfinite(float(stats["input_i"])) and math.isfinite(float(stats["input_tp"])):
+        # R128's 400ms gate cannot measure shorter clips. Pad only the analysis;
+        # the actual listening copy receives neither padding nor extra samples.
+        padding = 1
+        stats = measure_loudness(source, analysis_padding=padding)
     if not all(
         math.isfinite(float(stats[k])) for k in ("input_i", "input_tp", "input_lra", "input_thresh")
     ):
@@ -178,7 +207,7 @@ def normalize(source: Path, output: Path) -> dict:
             str(output),
         ]
     )
-    return stats
+    return {**stats, "analysis_padding_seconds": padding}
 
 
 def synthesize(args):
@@ -224,7 +253,7 @@ def synthesize(args):
         record = json.loads(model_record.read_text(encoding="utf-8"))
         if args.model == "f5" and "vocoder_snapshot_path" not in record:
             raise ValueError("Run prepare --model f5 again to pin its Vocos snapshot")
-    with model_lock():
+    with model_lock() as lock:
         directory.mkdir(parents=True)
         config: dict[str, Any] = {
             "model": args.model,
@@ -279,7 +308,9 @@ def synthesize(args):
             str(directory / "config.json"),
         ]
         try:
-            metrics = supervise(command, directory / "worker.log", args.memory_gib, env)
+            metrics = supervise(
+                command, directory / "worker.log", args.memory_gib, env, lock_fd=lock.fileno()
+            )
         except BaseException as exc:
             write_json(directory / "failure.json", {"error": str(exc), "model": args.model})
             raise

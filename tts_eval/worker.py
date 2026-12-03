@@ -2,11 +2,13 @@
 
 import importlib.metadata
 import json
+import signal
 import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
+from audio_resources import SIGNALS, prepare_signals
 from tts_eval.common import MODELS, f5_duration_frames
 
 F5_VOCODER = "lucasnewman/vocos-mel-24khz"
@@ -38,6 +40,8 @@ def validate_ming_voice(voice: str | None):
 
 
 def main():
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
+    prepare_signals()
     import mlx.core as mx
     import numpy as np
     import soundfile as sf
