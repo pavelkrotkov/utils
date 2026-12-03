@@ -52,6 +52,18 @@ def environment(model: str) -> Path:
     return ROOT / "tts_eval" / "environments" / ("f5" if model == "f5" else "mlx")
 
 
+@contextlib.contextmanager
+def model_lock():
+    """Reserve the model before creating output or preprocessing artifacts."""
+    lock_path = Path(tempfile.gettempdir()) / f"utils-audio-{os.getuid()}.lock"
+    with lock_path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("Another local audio model is already running") from exc
+        yield
+
+
 def supervise(command: list[str], log_path: Path, budget: float, env: dict) -> dict:
     """Sample physical footprint outside inference; stop on critical pressure."""
     import psutil
@@ -68,7 +80,7 @@ def supervise(command: list[str], log_path: Path, budget: float, env: dict) -> d
     started = time.monotonic()
     with log_path.open("w", encoding="utf-8") as log:
         worker = subprocess.Popen(
-            command, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True
+            command, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=ROOT, start_new_session=True
         )
         grace = 2.0
         try:
@@ -207,116 +219,123 @@ def synthesize(args):
         directory = args.models_dir.resolve() / (args.model + ".prepare")
         if directory.exists():
             directory = directory.with_name(f"{directory.name}-{time.time_ns()}")
-    directory.mkdir(parents=True)
     model_record = args.models_dir.resolve() / f"{args.model}.json"
-    config: dict[str, Any] = {"model": args.model, "prepare": prepare, "directory": str(directory)}
-    if prepare:
-        config["model_path"] = MODELS[args.model]
-    else:
-        record = json.loads(model_record.read_text(encoding="utf-8"))
-        config["model_path"] = record["snapshot_path"]
-        config.update(
-            chunks=chunks,
-            speed=args.speed,
-            voice=args.voice,
-            seed=args.seed,
-            language=args.language,
-        )
-        if args.reference_audio:
-            reference = directory / "reference.wav"
-            media(
-                [
-                    "-i",
-                    str(args.reference_audio.resolve()),
-                    "-ac",
-                    "1",
-                    "-ar",
-                    "24000",
-                    str(reference),
-                ]
-            )
-            config.update(
-                reference_audio=str(reference),
-                reference_text=args.reference_text.read_text(encoding="utf-8").strip(),
-            )
-    write_json(directory / "config.json", config)
-    configure_threads()
-    env = os.environ.copy()
-    env.update(HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1", TOKENIZERS_PARALLELISM="false")
     if not prepare:
-        env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
-    command = [
-        "uv",
-        "run",
-        "--frozen",
-        "--project",
-        str(environment(args.model)),
-        "python",
-        str(ROOT / "tts_eval" / "worker.py"),
-        str(directory / "config.json"),
-    ]
-    # The lock is global across worktrees and model environments, not model-specific.
-    lock_path = Path(tempfile.gettempdir()) / f"utils-audio-{os.getuid()}.lock"
-    with lock_path.open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise RuntimeError("Another local audio model is already running") from exc
+        record = json.loads(model_record.read_text(encoding="utf-8"))
+        if args.model == "f5" and "vocoder_snapshot_path" not in record:
+            raise ValueError("Run prepare --model f5 again to pin its Vocos snapshot")
+    with model_lock():
+        directory.mkdir(parents=True)
+        config: dict[str, Any] = {
+            "model": args.model,
+            "prepare": prepare,
+            "directory": str(directory),
+        }
+        if prepare:
+            config["model_path"] = MODELS[args.model]
+        else:
+            config["model_path"] = record["snapshot_path"]
+            if args.model == "f5":
+                config["vocoder_path"] = record["vocoder_snapshot_path"]
+            config.update(
+                chunks=chunks,
+                speed=args.speed,
+                voice=args.voice,
+                seed=args.seed,
+                language=args.language,
+            )
+            if args.reference_audio:
+                reference = directory / "reference.wav"
+                media(
+                    [
+                        "-i",
+                        str(args.reference_audio.resolve()),
+                        "-ac",
+                        "1",
+                        "-ar",
+                        "24000",
+                        str(reference),
+                    ]
+                )
+                config.update(
+                    reference_audio=str(reference),
+                    reference_text=args.reference_text.read_text(encoding="utf-8").strip(),
+                )
+        write_json(directory / "config.json", config)
+        configure_threads()
+        env = os.environ.copy()
+        env.update(HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1", TOKENIZERS_PARALLELISM="false")
+        if not prepare:
+            env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+        command = [
+            "uv",
+            "run",
+            "--frozen",
+            "--project",
+            str(environment(args.model)),
+            "python",
+            "-m",
+            "tts_eval.worker",
+            str(directory / "config.json"),
+        ]
         try:
             metrics = supervise(command, directory / "worker.log", args.memory_gib, env)
         except BaseException as exc:
             write_json(directory / "failure.json", {"error": str(exc), "model": args.model})
             raise
-    if prepare:
-        worker = json.loads((directory / "worker.json").read_text(encoding="utf-8"))
-        snapshot = Path(worker["snapshot_path"])
-        write_json(
-            model_record,
-            {
+        if prepare:
+            worker = json.loads((directory / "worker.json").read_text(encoding="utf-8"))
+            snapshot = Path(worker["snapshot_path"])
+            prepared_record = {
                 "model_id": MODELS[args.model],
                 "snapshot_path": str(snapshot),
                 "revision": snapshot.name,
                 **metrics,
+            }
+            if args.model == "f5":
+                for key in ("vocoder_model_id", "vocoder_snapshot_path", "vocoder_revision"):
+                    prepared_record[key] = worker[key]
+            write_json(model_record, prepared_record)
+            print(f"INFO: Prepared {args.model}: {model_record}")
+            return
+        worker = json.loads((directory / "worker.json").read_text(encoding="utf-8"))
+        chunk_records = worker["chunks"]
+        if len(chunk_records) != len(chunks):
+            raise RuntimeError("Worker did not complete every text segment")
+        listing = directory / "concat.txt"
+        listing.write_text(
+            "".join(f"file '{chunk['file']}'\n" for chunk in chunk_records), encoding="utf-8"
+        )
+        original = directory / "original.wav"
+        media(
+            ["-f", "concat", "-safe", "1", "-i", str(listing), "-c:a", "pcm_f32le", str(original)]
+        )
+        loudness = normalize(original, args.output.resolve())
+        generation = sum(c["generation_seconds"] for c in chunk_records)
+        duration = sum(c["audio_seconds"] for c in chunk_records)
+        write_json(
+            directory / "benchmark.json",
+            {
+                **metrics,
+                **worker,
+                "generation_seconds": generation,
+                "audio_seconds": duration,
+                "rtf": generation / duration,
+                "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                "mode": "clone" if args.reference_audio else "native",
+                "model_revision": record["revision"],
+                "speed": args.speed,
+                "voice": args.voice,
+                "reference_sha256": hashlib.sha256(
+                    Path(config["reference_audio"]).read_bytes()
+                ).hexdigest()
+                if args.reference_audio
+                else None,
+                "loudness_measurement": loudness,
+                "quality_ranking": "awaiting user listening",
             },
         )
-        print(f"INFO: Prepared {args.model}: {model_record}")
-        return
-    worker = json.loads((directory / "worker.json").read_text(encoding="utf-8"))
-    chunk_records = worker["chunks"]
-    if len(chunk_records) != len(chunks):
-        raise RuntimeError("Worker did not complete every text segment")
-    listing = directory / "concat.txt"
-    listing.write_text(
-        "".join(f"file '{chunk['file']}'\n" for chunk in chunk_records), encoding="utf-8"
-    )
-    original = directory / "original.wav"
-    media(["-f", "concat", "-safe", "1", "-i", str(listing), "-c:a", "pcm_f32le", str(original)])
-    loudness = normalize(original, args.output.resolve())
-    generation = sum(c["generation_seconds"] for c in chunk_records)
-    duration = sum(c["audio_seconds"] for c in chunk_records)
-    write_json(
-        directory / "benchmark.json",
-        {
-            **metrics,
-            **worker,
-            "generation_seconds": generation,
-            "audio_seconds": duration,
-            "rtf": generation / duration,
-            "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
-            "mode": "clone" if args.reference_audio else "native",
-            "model_revision": record["revision"],
-            "speed": args.speed,
-            "voice": args.voice,
-            "reference_sha256": hashlib.sha256(
-                Path(config["reference_audio"]).read_bytes()
-            ).hexdigest()
-            if args.reference_audio
-            else None,
-            "loudness_measurement": loudness,
-            "quality_ranking": "awaiting user listening",
-        },
-    )
-    print(f"INFO: Saved {args.output}; original and benchmark: {directory}")
+        print(f"INFO: Saved {args.output}; original and benchmark: {directory}")
 
 
 def blind(args):
@@ -325,6 +344,9 @@ def blind(args):
         raise ValueError("Provide at least two distinct samples")
     if not all(p.is_file() and p.suffix.lower() == ".mp3" for p in sources):
         raise ValueError("Blind samples must be existing MP3 files")
+    key_path = args.output.parent / (args.output.name + "-key.json")
+    if key_path.exists():
+        raise ValueError(f"Blind key already exists: {key_path}; choose a new listening folder")
     random.SystemRandom().shuffle(sources)
     args.output.mkdir(parents=True, exist_ok=False)
     key = {}
@@ -335,6 +357,8 @@ def blind(args):
             [
                 "-i",
                 str(source),
+                "-map",
+                "0:a:0",
                 "-map_metadata",
                 "-1",
                 "-c:a",
@@ -343,7 +367,9 @@ def blind(args):
             ]
         )
         key[name] = str(source)
-    write_json(args.output.parent / (args.output.name + "-key.json"), key)
+    with key_path.open("x", encoding="utf-8") as key_file:
+        json.dump(key, key_file, indent=2, ensure_ascii=False)
+        key_file.write("\n")
     (args.output / "ratings.csv").write_text(
         "sample,naturalness,pronunciation,prosody,Castilian_accent,fidelity,consistency,artifacts,notes\n"
         + "".join(f"{name},,,,,,,,\n" for name in key),

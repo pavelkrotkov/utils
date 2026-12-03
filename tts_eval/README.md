@@ -21,6 +21,8 @@ uv run audio_tts.py prepare --model f5
 
 Preparation downloads into the shared Hugging Face cache and loads one model at a
 time. Its JSON record pins the cached model revision and absolute snapshot path.
+F5's separate Vocos model is also recorded and loaded by exact snapshot path;
+refreshing the shared cache's `main` reference does not change a prepared run.
 Keep that cache in place. Generation uses that snapshot with Hugging Face and
 Transformers offline flags set; no hosted inference or text upload is used.
 Preparation may download auxiliary tokenizers/codecs. The locked uv environments
@@ -42,6 +44,9 @@ PyTorch/MPS is unnecessary here. Reverb's presets in this port are
 Castilian Spanish voices. F5's card has conflicting license statements (metadata
 CC BY-NC 4.0, body CC0); consult upstream before redistributing its outputs.
 Reverb weights are CC BY-NC 4.0. No winner is implied by upstream benchmark claims.
+Ming rejects voice labels its pinned adapter would silently ignore. Use an
+accepted ID such as `US_James`; arbitrary labels such as `Ryan` do not select a
+Ming voice.
 F5 0.2.5 matches this Spanish checkpoint's original architecture and
 `model.safetensors` name; 0.2.6 expects the newer `model_v1.safetensors` and is
 incompatible with this checkpoint. The adapter resolves a pinned snapshot locally
@@ -116,6 +121,8 @@ uv run audio_tts.py blind tts-runs/ming/native.mp3 \
 Blind exports use randomized neutral names and strip identifying metadata. The
 normalized MP3 audio bitstream is copied without another lossy encoding pass. The
 mapping is saved outside the listening folder as `blind-native-key.json`. Keep it
+and the listening folder's name unique: existing keys are never overwritten.
+Attached artwork is dropped along with identifying tags. Keep the key
 closed until after scoring the supplied `ratings.csv` (1–5, higher is better;
 for artifacts score freedom from artifacts). Compare matching texts and speeds;
 keep native and shared-reference cloning trials separate. Score naturalness,

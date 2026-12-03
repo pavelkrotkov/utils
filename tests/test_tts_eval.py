@@ -1,14 +1,17 @@
 """Portable tests for text fidelity, input rejection and listening exports."""
 
+import fcntl
 import json
+import re
 import shutil
 import subprocess
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
 import audio_tts
 from tts_eval.common import f5_duration_frames, split_text
+from tts_eval.worker import load_f5, validate_ming_voice
 
 
 @pytest.mark.parametrize(
@@ -111,6 +114,8 @@ def test_normalize_and_blind_export_strip_identifying_metadata(tmp_path):
     before = original.read_bytes()
     first, second = tmp_path / "first.mp3", tmp_path / "second.mp3"
     audio_tts.normalize(original, first)
+    cover = tmp_path / "cover.ppm"
+    cover.write_bytes(b"P6\n1 1\n255\n\xff\x00\x00")
     subprocess.run(
         [
             "ffmpeg",
@@ -119,8 +124,18 @@ def test_normalize_and_blind_export_strip_identifying_metadata(tmp_path):
             "error",
             "-i",
             str(first),
+            "-i",
+            str(cover),
+            "-map",
+            "0:a:0",
+            "-map",
+            "1:v:0",
             "-c:a",
             "copy",
+            "-c:v",
+            "png",
+            "-disposition:v",
+            "attached_pic",
             "-metadata",
             "artist=Secret model",
             str(second),
@@ -167,6 +182,7 @@ def test_normalize_and_blind_export_strip_identifying_metadata(tmp_path):
                 "-v",
                 "quiet",
                 "-show_format",
+                "-show_streams",
                 "-of",
                 "json",
                 str(tmp_path / "blind" / name),
@@ -176,6 +192,7 @@ def test_normalize_and_blind_export_strip_identifying_metadata(tmp_path):
             check=True,
         ).stdout
         assert "Secret model" not in metadata
+        assert [stream["codec_type"] for stream in json.loads(metadata)["streams"]] == ["audio"]
 
         assert audio_hash(tmp_path / "blind" / name) == audio_hash(key[name])
     ratings = (tmp_path / "blind" / "ratings.csv").read_text().splitlines()
@@ -188,6 +205,95 @@ def test_empty_blind_set_does_not_create_directory(tmp_path):
     with pytest.raises(ValueError):
         args.action(args)
     assert not (tmp_path / "blind").exists()
+
+
+def test_existing_blind_key_is_preserved_before_any_export(tmp_path):
+    sources = [tmp_path / "one.mp3", tmp_path / "two.mp3"]
+    for source in sources:
+        source.touch()
+    key = tmp_path / "blind-key.json"
+    key.write_text("earlier mapping", encoding="utf-8")
+    args = audio_tts.parser().parse_args(
+        ["blind", *map(str, sources), "-o", str(tmp_path / "blind")]
+    )
+    with pytest.raises(ValueError, match="key already exists"):
+        args.action(args)
+    assert key.read_text() == "earlier mapping"
+    assert not (tmp_path / "blind").exists()
+
+
+def test_busy_model_lock_does_not_reserve_output(monkeypatch, tmp_path):
+    monkeypatch.setattr(audio_tts.sys, "platform", "darwin")
+    monkeypatch.setattr(audio_tts.os, "uname", lambda: SimpleNamespace(machine="arm64"))
+    monkeypatch.setattr(audio_tts.shutil, "which", lambda name: "/fake/ffmpeg")
+    monkeypatch.setattr(audio_tts.tempfile, "gettempdir", lambda: str(tmp_path))
+    text = tmp_path / "text.txt"
+    text.write_text("Una frase para el ensayo.", encoding="utf-8")
+    (tmp_path / "ming.json").write_text(json.dumps({"snapshot_path": "/unused", "revision": "sha"}))
+    args = audio_tts.parser().parse_args(
+        [
+            "generate",
+            "--model",
+            "ming",
+            "--text-file",
+            str(text),
+            "--models-dir",
+            str(tmp_path),
+            "-o",
+            str(tmp_path / "sample.mp3"),
+        ]
+    )
+    lock_path = tmp_path / f"utils-audio-{audio_tts.os.getuid()}.lock"
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RuntimeError, match="already running"):
+            args.action(args)
+    assert not (tmp_path / "sample.run").exists()
+    assert not (tmp_path / "sample.mp3").exists()
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_f5_load_pins_both_snapshots_and_restores_factory(monkeypatch, tmp_path, fail):
+    acoustic, vocoder = tmp_path / "acoustic-sha", tmp_path / "vocoder-sha"
+
+    def original_resolver(repo):
+        return "/mutable/main"
+
+    original_vocos = SimpleNamespace(from_pretrained=lambda path: ("vocoder", path))
+    cfm = SimpleNamespace(fetch_from_hub=original_resolver, Vocos=original_vocos)
+
+    def factory(repo, convert_weights):
+        assert cfm.fetch_from_hub(repo) == acoustic
+        assert cfm.Vocos.from_pretrained("mutable-repo-id") == ("vocoder", str(vocoder))
+        assert convert_weights is True
+        if fail:
+            raise RuntimeError("load failed")
+        return "loaded model"
+
+    cfm.F5TTS = SimpleNamespace(from_pretrained=factory)
+    package = ModuleType("f5_tts_mlx")
+    package.__dict__["cfm"] = cfm
+    monkeypatch.setitem(audio_tts.sys.modules, "f5_tts_mlx", package)
+    if fail:
+        with pytest.raises(RuntimeError, match="load failed"):
+            load_f5(acoustic, vocoder)
+    else:
+        assert load_f5(acoustic, vocoder) == "loaded model"
+    assert cfm.fetch_from_hub is original_resolver
+    assert cfm.Vocos is original_vocos
+
+
+def test_ming_rejects_voice_that_adapter_would_ignore(monkeypatch):
+    module = ModuleType("mlx_audio.tts.models.bailingmm.bailingmm")
+    # The adapter exposes this exact pattern in the pinned 0.6.9 release.
+    module.__dict__["_MING3_VOICE_RE"] = re.compile(
+        r"^(?:(?:US|UK)_[A-Z][a-z]+|[\u4e00-\u9fff][\u4e00-\u9fff_]*)$"
+    )
+    monkeypatch.setitem(audio_tts.sys.modules, module.__name__, module)
+    with pytest.raises(ValueError, match="cannot apply voice"):
+        validate_ming_voice("Ryan")
+    validate_ming_voice("US_James")
+    validate_ming_voice(None)
 
 
 def test_memory_budget_stops_worker_and_preserves_log(monkeypatch, tmp_path):

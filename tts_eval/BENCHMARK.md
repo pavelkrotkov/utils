@@ -1,5 +1,11 @@
 # Spanish evaluation status
 
+The primary cloning comparison now uses a 5.05-second, 18-word human news
+reference from [Noticias RNE, 2 December 2026, 13:00](https://www.rtve.es/play/audios/noticias-rne/noticias-rne-02122026-1300h/17340902/),
+cropped at 18.75–23.80 seconds. Two local Whisper passes agree on its words.
+Speaker identity is unverified. Human-reference trials are in progress. The
+synthetic-reference measurements below are retained as an earlier baseline.
+
 Hardware: MacBook Air M4, 16 GB unified memory, macOS, other desktop apps open.
 Evaluation date: December 2, 2026 (America/New_York). Test text: the first story,
 “ÉL” by Marina Perezagua, from the user-provided *10 de 30* (2019, volume 1)

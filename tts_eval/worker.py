@@ -5,8 +5,36 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
-from common import MODELS, f5_duration_frames
+from tts_eval.common import MODELS, f5_duration_frames
+
+F5_VOCODER = "lucasnewman/vocos-mel-24khz"
+
+
+def load_f5(snapshot: Path, vocoder_snapshot: Path):
+    """Adapt the pinned factory to exact acoustic/vocoder snapshot paths."""
+    from f5_tts_mlx import cfm
+
+    original_resolver, original_vocos = cfm.fetch_from_hub, cfm.Vocos
+    try:
+        cfm.fetch_from_hub = lambda *args, **kwargs: snapshot
+        cfm.Vocos = SimpleNamespace(
+            from_pretrained=lambda _: original_vocos.from_pretrained(str(vocoder_snapshot))
+        )
+        return cfm.F5TTS.from_pretrained(MODELS["f5"], convert_weights=True)
+    finally:
+        cfm.fetch_from_hub, cfm.Vocos = original_resolver, original_vocos
+
+
+def validate_ming_voice(voice: str | None):
+    if voice:
+        from mlx_audio.tts.models.bailingmm.bailingmm import _MING3_VOICE_RE
+
+        if not _MING3_VOICE_RE.match(voice):
+            raise ValueError(
+                f"Ming cannot apply voice {voice!r}; use a supported ID such as US_James"
+            )
 
 
 def main():
@@ -22,20 +50,20 @@ def main():
     output = Path(config["directory"])
     name = config["model"]
     started = time.monotonic()
+    if name == "ming":
+        validate_ming_voice(config.get("voice"))
     # Keep model loading, evaluation and inference on this same thread (MLX streams).
     if name == "f5":
-        from f5_tts_mlx import cfm
         from f5_tts_mlx.utils import fetch_from_hub
+        from huggingface_hub import snapshot_download
 
         snapshot = fetch_from_hub(MODELS[name]) if config["prepare"] else Path(config["model_path"])
-        # 0.2.5's factory accepts only Hub IDs. Scope its path resolver to the
-        # pinned local snapshot; do not mutate Hub refs or redownload weights.
-        original_resolver = cfm.fetch_from_hub
-        try:
-            cfm.fetch_from_hub = lambda *args, **kwargs: snapshot
-            model = cfm.F5TTS.from_pretrained(MODELS[name], convert_weights=True)
-        finally:
-            cfm.fetch_from_hub = original_resolver
+        vocoder_snapshot = (
+            Path(snapshot_download(F5_VOCODER, allow_patterns=["*.yaml", "*.safetensors"]))
+            if config["prepare"]
+            else Path(config["vocoder_path"])
+        )
+        model = load_f5(snapshot, vocoder_snapshot)
         package = "f5-tts-mlx"
     else:
         from mlx_audio.tts.utils import load_model
@@ -56,6 +84,9 @@ def main():
     }
     if name == "f5":
         details["sampler"] = {"steps": 32, "method": "euler"}
+        details["vocoder_model_id"] = F5_VOCODER
+        details["vocoder_snapshot_path"] = str(vocoder_snapshot)
+        details["vocoder_revision"] = vocoder_snapshot.name
     (output / "worker.json").write_text(json.dumps(details, indent=2), encoding="utf-8")
     if config["prepare"]:
         return
