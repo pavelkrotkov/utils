@@ -36,3 +36,7 @@ Spain Investment Accounts.md
 Return-stacked ETFs vs. managed-futures funds.md
 best2025.md
 debug_output.txt
+
+# Local TTS evaluation inputs, recordings and environments
+tts-runs/
+.worktrees/

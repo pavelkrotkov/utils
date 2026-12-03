@@ -1,0 +1,9 @@
+[project]
+name = "local-tts-f5"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "f5-tts-mlx==0.2.5",
+    "mlx==0.22.1",
+    "psutil>=7",
+]
