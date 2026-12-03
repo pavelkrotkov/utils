@@ -112,6 +112,7 @@ uv run audio_tts.py blind tts-runs/ming/native.mp3 \
 ```
 
 Blind exports use randomized neutral names and strip identifying metadata. The
+normalized MP3 audio bitstream is copied without another lossy encoding pass. The
 mapping is saved outside the listening folder as `blind-native-key.json`. Keep it
 closed until after scoring the supplied `ratings.csv` (1–5, higher is better;
 for artifacts score freedom from artifacts). Compare matching texts and speeds;

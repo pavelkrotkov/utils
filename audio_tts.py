@@ -328,7 +328,7 @@ def blind(args):
     key = {}
     for index, source in enumerate(sources, 1):
         name = f"sample-{index:02d}.mp3"
-        # Re-encode with metadata removed so model names cannot leak through tags.
+        # Strip identifying tags while preserving the normalized audio bitstream.
         media(
             [
                 "-i",
@@ -336,9 +336,7 @@ def blind(args):
                 "-map_metadata",
                 "-1",
                 "-c:a",
-                "libmp3lame",
-                "-q:a",
-                "2",
+                "copy",
                 str(args.output / name),
             ]
         )

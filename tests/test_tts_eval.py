@@ -82,7 +82,22 @@ def test_normalize_and_blind_export_strip_identifying_metadata(tmp_path):
     before = original.read_bytes()
     first, second = tmp_path / "first.mp3", tmp_path / "second.mp3"
     audio_tts.normalize(original, first)
-    shutil.copyfile(first, second)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-i",
+            str(first),
+            "-c:a",
+            "copy",
+            "-metadata",
+            "artist=Secret model",
+            str(second),
+        ],
+        check=True,
+    )
     assert original.read_bytes() == before
     args = audio_tts.parser().parse_args(
         ["blind", str(first), str(second), "-o", str(tmp_path / "blind")]
@@ -107,6 +122,32 @@ def test_normalize_and_blind_export_strip_identifying_metadata(tmp_path):
             check=True,
         ).stdout
         assert "Secret model" not in metadata
+
+        def audio_hash(path):
+            return subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-i",
+                    str(path),
+                    "-map",
+                    "0:a:0",
+                    "-c:a",
+                    "copy",
+                    "-f",
+                    "hash",
+                    "-hash",
+                    "sha256",
+                    "-",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+
+        assert audio_hash(tmp_path / "blind" / name) == audio_hash(key[name])
     ratings = (tmp_path / "blind" / "ratings.csv").read_text().splitlines()
     assert len(ratings) == 3
     assert not (tmp_path / "blind" / "blind-key.json").exists()
