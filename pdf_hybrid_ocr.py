@@ -93,9 +93,10 @@ class LocalModels:
             raw = mlx_recognize(self.url, str(self.weights), pix.tobytes("png"), table)
         else:
             if self.vl is None:
-                self.vl = self.load(self.weights.name, "PaddleOCR-VL-1.6-0.9B")
                 tokens = require_module("tokenizers", "tokenizers")
-                self.tokenizer = tokens.Tokenizer.from_file(str(self.weights / "tokenizer.json"))
+                tokenizer = tokens.Tokenizer.from_file(str(self.weights / "tokenizer.json"))
+                vl = self.load(self.weights.name, "PaddleOCR-VL-1.6-0.9B")
+                self.vl, self.tokenizer = vl, tokenizer
             data = {"image": self.pixels(pix), "query": prompt(table)}
             results = list(
                 self.vl.predict(

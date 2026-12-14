@@ -254,6 +254,8 @@ def form_panel(spans, divider):
 
 
 def table_html(spans, rules, rect):
+    if not spans:
+        return "", ["empty native table"]
     vertical = defaultdict(list)
     horizontal = defaultdict(list)
     for r in rules:
@@ -295,7 +297,9 @@ def table_html(spans, rules, rect):
     ys = sorted(y for y, h in horizontal.items() if sum(r.width for r in h) > rect.width * 0.25)
     if len(ys) < 2:
         return aligned(spans)
-    bounds = [y for y in ys if min(s.cy for s in spans) < y < max(s.cy for s in spans)]
+    centers = [s.cy for s in spans]
+    top, bottom = min(centers), max(centers)
+    bounds = [y for y in ys if top < y < bottom]
     bands = defaultdict(list)
     for s in spans:
         bands[bisect_right(bounds, s.cy)].append(s)

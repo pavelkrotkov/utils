@@ -157,6 +157,8 @@ def gaps(pix, layout, rules):
             continue
         y, z = int(band[0]), int(band[-1]) + 1
         cols = np.flatnonzero(mask[y:z].any(axis=0))
+        if not cols.size:
+            continue
         left, r = int(cols[0]), int(cols[-1]) + 1
         if r - left < 8:
             continue
@@ -376,7 +378,10 @@ def stage_page(page, models, cache, output, engine):
 class Hybrid(Backend):
     name = "hybrid"
     description = "Local PP-DocLayoutV3, native text, and CPU or loopback MLX recognition."
-    models = None
+
+    def __init__(self):
+        self.models = None
+        self.engine = None
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -423,11 +428,11 @@ class Hybrid(Backend):
 
         args = request.args
         engine = (args.mlx_vlm_url or "cpu", str(args.model_dir.resolve()), args.threads)
+        if self.engine is not None and self.engine != engine:
+            raise ConversionError("Use a new backend when changing runtime options")
         if self.models is None:
             self.models = LocalModels(args.threads, args.mlx_vlm_url, args.model_dir.resolve())
-            self.engine = engine
-        elif getattr(self, "engine", engine) != engine:
-            raise ConversionError("Use a new backend when changing runtime options")
+        self.engine = engine
         output = request.output_path
         cache = args.cache_dir or request.workspace
         reports = []

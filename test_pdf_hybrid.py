@@ -103,13 +103,14 @@ def test_selections_duplicates_and_text_sensitive_cache(tmp_path):
     output = run(backend, args)
     assert output.read_text().count("Visible") == 3
     assert backend.models.detect.call_count == 2
-    assert [r["page"] for r in json.loads(output.with_suffix(".audit.json").read_text())] == [
-        1,
-        2,
-        3,
-    ]
+    audit = json.loads(output.with_suffix(".audit.json").read_text())
+    assert [r["page"] for r in audit] == [1, 2, 3]
+    assert [r["cache_hit"] for r in audit] == [False, True, False]
     run(backend, args)
     assert backend.models.detect.call_count == 2
+    args.threads += 1
+    with pytest.raises(ConversionError, match="new backend"):
+        run(backend, args)
 
 
 def test_form_preserves_empty_columns_and_checkbox_continuations():
@@ -211,3 +212,31 @@ def test_mlx_success_and_corrupt_text_fallback(tmp_path):
         body, report = convert_page(page, models, tmp_path, "asset")
         assert body == "Repaired" and report["fallbacks"] == 1
         assert conn.return_value.request.call_args.args[1] == "/v1/chat/completions"
+
+
+def test_cpu_retries_after_tokenizer_load_failure():
+    from pdf_hybrid_ocr import LocalModels
+
+    models = LocalModels()
+    tokenizer = MagicMock()
+    tokenizer.encode.return_value.ids = [1]
+    tokens = MagicMock()
+    tokens.Tokenizer.from_file.side_effect = [OSError("unavailable"), tokenizer]
+    with (
+        patch("pdf_hybrid_ocr.require_module", return_value=tokens),
+        patch.object(models, "load") as load,
+        patch.object(models, "pixels", return_value=b"pixels"),
+    ):
+        load.return_value.predict.return_value = [{"result": "recovered"}]
+        with pytest.raises(OSError):
+            models.recognize(None, False)
+        assert models.recognize(None, False) == "recovered"
+        load.assert_called_once()
+
+
+def test_empty_native_table_needs_review():
+    import pymupdf as pdf
+
+    from pdf_hybrid_geometry import table_html
+
+    assert table_html([], [], pdf.Rect(0, 0, 100, 90)) == ("", ["empty native table"])
