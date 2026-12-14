@@ -205,6 +205,63 @@ percentage (and checks every 5 seconds when no report interval is set). Raise ba
 sizes or enable `--queues` only explicitly on larger machines; PaddleX's
 asynchronous path can buffer up to 64 batches per stage.
 
+### Hybrid PDF conversion (experimental)
+
+Use this backend for PDFs that mix digital text with scanned regions.
+PP-DocLayoutV3 runs on CPU. PyMuPDF supplies visible text, styles and geometry.
+The converter uses rulings or repeated numeric positions for HTML tables and
+calls PaddleOCR-VL 1.6 on missing or corrupt regions. It keeps figures as PNGs.
+The full-page OCR script above is independent.
+
+Place trusted local copies of `PP-DocLayoutV3` and `PaddleOCR-VL-1.6` under
+`~/.paddlex/official_models` or pass their parent with `--model-dir`. Install
+the script dependencies first with `uv run --python 3.11 pdf_convert_hybrid.py --help`.
+Use a fresh output directory. Treat the output, cache and audit files as private.
+
+```bash
+# CPU on Apple Silicon or x86-64 Linux
+uv run --offline --python 3.11 pdf_convert_hybrid.py input.pdf \
+  -o stage/input.md --page-range 1,3-5 --cache-dir private-cache --threads 4
+
+# Apple Silicon with the loopback server above, using the same local weights
+uv run --offline --python 3.11 pdf_convert_hybrid.py input.pdf \
+  -o stage-mlx/input.md --mlx-vlm-url http://127.0.0.1:8111/ \
+  --cache-dir private-cache --memory-interval 10 --memory-abort-percent 90
+```
+
+The CPU path needs no server. Only literal HTTP IPv4 loopback endpoints with
+an explicit port are accepted for MLX. Requests contain image crops. Redirects
+and proxies are disabled. The models load once per backend instance.
+
+Page comments preserve original numbering, including blank pages. A sibling
+`input.audit.json` records region coordinates in displayed points, extraction
+choices, ignored and reconciled text counts, warnings, cache hits and timings.
+Run the same command to resume. Each completed page is cached by pixels,
+native text and geometry, code, runtime options and model location. Use a
+new cache when replacing weights in place. Errors abort document assembly.
+A successful exit still requires review of irregular forms, merged cells,
+scanned values, signatures, partially populated regions and OCR accuracy.
+Keep staging separate from approved output until reviewed.
+
+#### Intel Mac CPU via local Linux container
+
+PaddlePaddle 3.3.1 has no CPython 3.11 Intel macOS wheel. This unverified
+container recipe uses its Linux x86-64 wheel. Build with only the source files
+in the context and run with networking disabled. Mount one input read-only
+and a fresh output directory. Use absolute local paths for bind mounts.
+
+```bash
+git archive HEAD Dockerfile.pdf-hybrid pdf_convert_hybrid.py pdf_hybrid_geometry.py \
+  pdf_hybrid_ocr.py pdf_convert_paddleocr_vl.py pdf_paddleocr_supervisor.py \
+  pdf_convert_run.py pdf_page_selection.py | \
+  docker build --platform linux/amd64 -f Dockerfile.pdf-hybrid -t pdf-hybrid -
+mkdir -p stage
+docker run --rm --network none --platform linux/amd64 --user "$(id -u):$(id -g)" \
+  -v "$HOME/.paddlex/official_models:/models:ro" -v "$PWD/input.pdf:/input.pdf:ro" \
+  -v "$PWD/stage:/out" pdf-hybrid /input.pdf -o /out/input.md \
+  --model-dir /models --cache-dir /out/cache
+```
+
 Unlimited-OCR (local MLX, Apple Silicon macOS):
 
 ```bash
