@@ -1,0 +1,12 @@
+FROM python:3.11-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/hybrid
+COPY pdf_hybrid/ ./pdf_hybrid/
+COPY pdf_convert_hybrid.py pdf_convert_paddleocr_vl.py pdf_paddleocr_supervisor.py pdf_convert_run.py pdf_page_selection.py ./
+RUN python -c 'import pathlib,tomllib; script=pathlib.Path("pdf_convert_hybrid.py").read_text().split("# /// script")[1].split("# ///")[0]; print(*tomllib.loads("\n".join(line.removeprefix("# ") for line in script.splitlines()))["dependencies"],sep="\n")' > requirements.txt \
+    && python -m pip install --no-cache-dir -r requirements.txt \
+    && python pdf_convert_hybrid.py --help
+ENV HOME=/tmp/hybrid-home
+RUN mkdir -m 1777 /tmp/hybrid-home
+ENTRYPOINT ["python","/opt/hybrid/pdf_convert_hybrid.py"]
