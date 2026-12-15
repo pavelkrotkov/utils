@@ -11,10 +11,10 @@ import pymupdf as pdf
 
 from pdf_convert_run import ConversionError
 from pdf_hybrid.gaps import gaps
-from pdf_hybrid.geometry import extract
+from pdf_hybrid.geometry import extract, lines
 from pdf_hybrid.layout import FIGURES, SCALE, Region, insert_in_order, overlap, regions
 from pdf_hybrid.tables import table_html
-from pdf_hybrid.text import paragraph
+from pdf_hybrid.text import inline, paragraph
 
 
 def bad_text(items):
@@ -34,16 +34,18 @@ def _native(b, rules, warnings):
         warnings.extend(issues)
     else:
         text = paragraph(b.items, b.label)
-    _validate_native(b,text)
+    _validate_native(b, text)
     return text
 
 
-def _validate_native(b,text):
+def _validate_native(b, text):
     # Tables reorder spans and escape punctuation. Count alphanumeric
     # characters rather than assuming the content stream is reading order.
-    source = " ".join(s.text for s in b.items)
+    # A year can be split across adjacent font runs. Rejoin touching digits
+    # using the same glyph spacing as inline text before comparing numbers.
+    source = html.unescape(" ".join(inline(group) for group in lines(b.items)))
     extracted = html.unescape(re.sub("<[^>]+>", " ", text))
-    if Counter(c for c in source if c.isalnum()) != Counter(c for c in extracted if c.isalnum()):
+    if Counter(filter(str.isalnum, source)) != Counter(filter(str.isalnum, extracted)):
         raise ConversionError("Unexplained native character mismatch")
     # Preserve each sequence of digits and accounting punctuation even
     # when the content stream lists a column before the row labels.

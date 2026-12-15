@@ -124,3 +124,20 @@ def test_transposed_digits_in_native_table(tmp_path):
         pytest.raises(ConversionError, match="numeric"),
     ):
         convert_page(page, models, tmp_path, "assets")
+
+
+def test_table_year_split_across_fonts(tmp_path):
+    import pymupdf as pdf
+
+    from pdf_hybrid.page import convert_page
+
+    doc = pdf.open()
+    page = doc.new_page(width=180, height=80)
+    # An amount may be split at a font change. Joining adjacent digits here
+    # must still allow the transposition guard to detect changed values.
+    page.insert_text((10, 35), "20")
+    page.insert_text((10 + pdf.get_text_length("20"), 35), "25", fontname="hebo")
+    models = MagicMock()
+    models.detect.return_value = [("table", (0, 0, 350, 150))]
+    text, _ = convert_page(page, models, tmp_path, "assets")
+    assert "<td>2025</td>" in text
