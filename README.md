@@ -251,8 +251,8 @@ in the context and run with networking disabled. Mount one input read-only
 and a fresh output directory. Use absolute local paths for bind mounts.
 
 ```bash
-git archive HEAD Dockerfile.pdf-hybrid pdf_convert_hybrid.py pdf_hybrid_geometry.py \
-  pdf_hybrid_ocr.py pdf_convert_paddleocr_vl.py pdf_paddleocr_supervisor.py \
+git archive HEAD Dockerfile.pdf-hybrid pdf_convert_hybrid.py pdf_hybrid \
+  pdf_convert_paddleocr_vl.py pdf_paddleocr_supervisor.py \
   pdf_convert_run.py pdf_page_selection.py | \
   docker build --platform linux/amd64 -f Dockerfile.pdf-hybrid -t pdf-hybrid -
 mkdir -p stage
