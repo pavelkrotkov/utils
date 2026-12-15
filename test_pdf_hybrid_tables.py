@@ -174,3 +174,26 @@ def test_fill_and_stroke_on_same_header_boundary():
     rules.append(pdf.Rect(80, 15, 80, 40))
     groups, _ = regions([("table", (30, 100, 300, 180))], [], rules)
     assert groups[0].box.y0 == 15
+
+
+def test_multi_run_headers_follow_their_own_amounts():
+    from pdf_hybrid.alignment import aligned
+
+    # Year and category have distinct font runs. Both belong to the
+    # column whose amounts line up with the right edge of the category.
+    def span(x, y, width, text):
+        return Span(text, pdf.Rect(x, y - 8, x + width, y), y, 0, 8)
+
+    spans = [
+        span(60, 10, 16, "2024"),
+        span(78, 10, 32, "Base"),
+        span(160, 10, 16, "2025"),
+        span(178, 10, 32, "Extra"),
+    ]
+    # Repeat the right edges to establish both numeric columns, while
+    # deliberately leaving the top-left header cell empty.
+    for y in (30, 50):
+        spans.extend([span(5, y, 25, "Item"), span(90, y, 20, "42"), span(190, y, 20, "36")])
+    text, issues = aligned(spans)
+    assert "<td>2024 Base</td><td>2025 Extra</td>" in text
+    assert not issues

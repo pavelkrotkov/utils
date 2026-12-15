@@ -36,9 +36,21 @@ def _bucket(s, bounds, stops, warnings):
     return k
 
 
-def _bounds(spans, stops):
-    # Use the widest matching value to locate the left edge of each amount.
-    return [min(s.box.x0 for s in spans if abs(s.box.x1 - stop) < 5) - 3 for stop in stops]
+def _runs(groups):
+    # A right-aligned header can change fonts midway through a cell.
+    # Include adjoining runs when measuring its full width.
+    for group in groups:
+        left = group[0].box.x0
+        yield left, group[0].box.x1
+        for prev, s in pairwise(group):
+            if s.box.x0 - prev.box.x1 > 5:
+                left = s.box.x0
+            yield left, s.box.x1
+
+
+def _bounds(groups, stops):
+    runs = list(_runs(groups))
+    return [min(left for left, right in runs if abs(right - stop) < 5) - 3 for stop in stops]
 
 
 def aligned(spans):
@@ -46,7 +58,7 @@ def aligned(spans):
     stops = _stops(groups)
     if not stops:
         return wrap([row([inline(g)]) for g in groups]), ["uncertain columns"]
-    bounds = _bounds(spans, stops)
+    bounds = _bounds(groups, stops)
     warnings = set()
     result = []
     for group in groups:
