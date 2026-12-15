@@ -127,3 +127,17 @@ def test_legal_table():
     assert issues == ["uncertain columns"]
     assert "**Cost allocation**\n\nFirst sentence in full." in text
     assert text.index("in full.") < text.index("Taxes") < text.index("Next topic")
+
+
+def test_contents_preserves_each_entry():
+    import pymupdf as pdf
+
+    from pdf_hybrid.geometry import extract
+    from pdf_hybrid.text import paragraph
+
+    # Leader dots associate each topic with its own page number.
+    doc = pdf.open()
+    page = doc.new_page()
+    page.insert_text((30, 30), "Terms .... 7")
+    page.insert_text((30, 50), "Costs .... 8")
+    assert paragraph(extract(page)[0], "content") == "Terms .... 7<br>Costs .... 8"

@@ -54,6 +54,10 @@ def _label_width(g):
 
 def paragraph(items, label):
     groups = lines(items)
+    # PP-DocLayoutV3 uses content for tables of contents. Keep entry
+    # boundaries even when the entire index is a single detection.
+    if label == "content":
+        return "<br>".join(inline(group, True) for group in groups)
     prefix = {"doc_title": "# ", "paragraph_title": "## ", "title": "# "}.get(label, "")
     left = []
     body = []
