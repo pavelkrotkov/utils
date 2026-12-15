@@ -5,7 +5,7 @@ from bisect import bisect_right
 from itertools import pairwise
 
 from pdf_hybrid.geometry import lines
-from pdf_hybrid.text import inline, row, wrap
+from pdf_hybrid.text import inline, labelled_paragraphs, row, wrap
 
 
 def _amount_ends(groups):
@@ -57,7 +57,8 @@ def aligned(spans):
     groups = lines(spans)
     stops = _stops(groups)
     if not stops:
-        return wrap([row([inline(g)]) for g in groups]), ["uncertain columns"]
+        text = labelled_paragraphs(groups) or wrap([row([inline(g)]) for g in groups])
+        return text, ["uncertain columns"]
     bounds = _bounds(groups, stops)
     warnings = set()
     result = []

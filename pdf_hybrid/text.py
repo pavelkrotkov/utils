@@ -53,7 +53,6 @@ def _label_width(g):
 
 
 def paragraph(items, label):
-
     groups = lines(items)
     prefix = {"doc_title": "# ", "paragraph_title": "## ", "title": "# "}.get(label, "")
     left = []
@@ -67,3 +66,20 @@ def paragraph(items, label):
     if left:
         text = "**" + " ".join(left).replace("- ", "-") + "**\n\n" + text
     return prefix + text
+
+
+def labelled_paragraphs(groups):
+    # Two-column term sheets can be classified as a single table. Split
+    # on paragraph spacing before collecting the multi-line left labels.
+    if not any(_label_width(group) for group in groups):
+        return ""
+    chunks = []
+    block = []
+    for group in groups:
+        first = group[0]
+        if block and first.y - block[-1].y > first.size * 1.5:
+            chunks.append(paragraph(block, "text"))
+            block = []
+        block.extend(group)
+    chunks.append(paragraph(block, "text"))
+    return "\n\n".join(chunks)

@@ -102,3 +102,28 @@ def test_malformed_cached_metadata_fails_before_copy(tmp_path):
         pytest.raises(ConversionError, match="cache"),
     ):
         stage_page(MagicMock(), None, tmp_path, tmp_path / "result.md", "cpu")
+
+
+def test_legal_table():
+    import pymupdf as m
+
+    from pdf_hybrid.alignment import aligned
+    from pdf_hybrid.geometry import Span
+
+    # The second line of the heading must precede the entire paragraph.
+    # The extra vertical space below marks a new term, not a wrapped label.
+    spans = [
+        Span(t, m.Rect(x, y - 10, x + 60, y), y, flags, 10)
+        for x, y, t, flags in [
+            (10, 20, "Cost", 16),
+            (100, 20, "First sentence", 0),
+            (10, 32, "allocation", 16),
+            (100, 32, "in full.", 0),
+            (10, 55, "Taxes", 16),
+            (100, 55, "Next topic", 0),
+        ]
+    ]
+    text, issues = aligned(spans)
+    assert issues == ["uncertain columns"]
+    assert "**Cost allocation**\n\nFirst sentence in full." in text
+    assert text.index("in full.") < text.index("Taxes") < text.index("Next topic")
