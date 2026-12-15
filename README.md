@@ -236,7 +236,10 @@ and proxies are disabled. The models load once per backend instance.
 Page comments preserve original numbering, including blank pages. A sibling
 `input.audit.json` records region coordinates in displayed points, extraction
 choices, ignored and reconciled text counts, warnings, cache hits and timings.
-Run the same command to resume. Each completed page is cached by pixels,
+Use a private cache directory under your control. Run the same command to
+resume. On a cache hit, `seconds` and `fallbacks` describe the original conversion.
+Use `elapsed` for this run and count new OCR calls only where `cache_hit` is false.
+Each completed page is cached by pixels,
 native text and geometry, code, runtime options and model location. Use a
 new cache when replacing weights in place. Errors abort document assembly.
 A successful exit still requires review of irregular forms, merged cells,

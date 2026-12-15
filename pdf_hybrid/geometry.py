@@ -70,18 +70,36 @@ def _white(pix, box):
     return all(pix.pixel(x, y)[0] > 245 for x in range(r.x0, r.x1) for y in range(r.y0, r.y1))
 
 
+def _shape(item):
+    # PDF exporters can encode the last cell of a row as a closed quad.
+    if item[0] == "qu":
+        # Some exporters list the corners down the left edge first.
+        # Compare the actual corner set, independent of traversal direction.
+        quad = item[1]
+        if set(quad) == set(quad.rect.quad):
+            return quad.rect
+    if item[0] == "re":
+        return item[1]
+    if item[0] == "l":
+        return pdf.Rect(item[1], item[2]).normalize()
+    return None
+
+
 def _rules(page):
     # Paths can contain many disconnected line segments. A path bounding box
     # would incorrectly join them and erase the internal table grid.
     for path in page.get_drawings():
         for item in path["items"]:
-            if item[0] == "l":
-                r = pdf.Rect(item[1], item[2]).normalize()
-            elif item[0] == "re":
-                r = item[1]
-            else:
+            r = _shape(item)
+            if r is None:
                 continue
-            yield r * page.rotation_matrix, item[0] == "re" and path["type"] in ("s", "fs")
+            r = r * page.rotation_matrix
+            if path["type"] == "f" and r.width > 12 and r.height >= 10:
+                # Shaded tables may paint one background per cell and only
+                # stroke horizontal edges. Retain repeated vertical boundaries.
+                yield pdf.Rect(r.x0, r.y0, r.x0, r.y1), False
+            else:
+                yield r, item[0] != "l" and path["type"] in ("s", "fs")
 
 
 def _geometry(page, spans):

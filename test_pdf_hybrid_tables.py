@@ -1,11 +1,16 @@
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+
+import pymupdf as pdf
+import pytest
+
+from pdf_convert_run import ConversionError
+from pdf_hybrid.forms import form_panel
+from pdf_hybrid.geometry import Span, extract
+from pdf_hybrid.page import convert_page
+from pdf_hybrid.tables import table_html
 
 
 def test_rotated_grid_preserves_blanks_and_order():
-    import pymupdf as pdf
-
-    from pdf_hybrid.geometry import extract
-    from pdf_hybrid.tables import table_html
 
     doc = pdf.open()
     page = doc.new_page(width=300, height=200)
@@ -38,10 +43,6 @@ def test_rotated_grid_preserves_blanks_and_order():
 
 
 def test_form_preserves_empty_columns_and_checkbox_continuations():
-    import pymupdf as pdf
-
-    from pdf_hybrid.forms import form_panel
-    from pdf_hybrid.geometry import Span
 
     def s(x, y, t):
         return Span(
@@ -74,9 +75,6 @@ def test_form_preserves_empty_columns_and_checkbox_continuations():
 
 
 def test_right_aligned_amounts_and_faint_watermark(tmp_path):
-    import pymupdf as pdf
-
-    from pdf_hybrid.page import convert_page
 
     doc = pdf.open()
     page = doc.new_page(width=300, height=240)
@@ -97,21 +95,11 @@ def test_right_aligned_amounts_and_faint_watermark(tmp_path):
 
 
 def test_empty_native_table_needs_review():
-    import pymupdf as pdf
-
-    from pdf_hybrid.tables import table_html
 
     assert table_html([], [], pdf.Rect(0, 0, 100, 90)) == ("", ["empty native table"])
 
 
 def test_transposed_digits_in_native_table(tmp_path):
-    from unittest.mock import patch
-
-    import pymupdf as pdf
-    import pytest
-
-    from pdf_convert_run import ConversionError
-    from pdf_hybrid.page import convert_page
 
     doc = pdf.open()
     page = doc.new_page(width=180, height=80)
@@ -127,9 +115,6 @@ def test_transposed_digits_in_native_table(tmp_path):
 
 
 def test_table_year_split_across_fonts(tmp_path):
-    import pymupdf as pdf
-
-    from pdf_hybrid.page import convert_page
 
     doc = pdf.open()
     page = doc.new_page(width=180, height=80)
@@ -141,3 +126,36 @@ def test_table_year_split_across_fonts(tmp_path):
     models.detect.return_value = [("table", (0, 0, 350, 150))]
     text, _ = convert_page(page, models, tmp_path, "assets")
     assert "<td>2025</td>" in text
+
+
+def test_shaded_table_uses_fill_boundaries():
+
+    doc = pdf.open()
+    p = doc.new_page(width=240, height=160)
+    # Adjacent backgrounds define cells even without vertical strokes.
+    # Headers are centered, while body amounts align on the right.
+    for y in (10, 40, 70):
+        for x in (10, 110):
+            p.draw_rect((x, y, x + 100, y + 30), color=None, fill=(0.9,) * 3)
+            p.draw_line((x, y + 30), (x + 100, y + 30))
+    p.insert_text((30, 30), "Category")
+    p.insert_text((130, 30), "Amount")
+    p.insert_text((20, 60), "Alpha")
+    p.insert_text((180, 60), "25")
+    p.insert_text((20, 90), "Beta")
+    p.insert_text((180, 90), "12")
+    spans, rules, _ = extract(p)
+    text, issues = table_html(spans, rules, pdf.Rect(10, 10, 210, 100))
+    assert "<td>Category</td><td>Amount</td>" in text
+    assert not issues
+
+
+def test_reversed_quad_still_closes_header():
+
+    # A rectangle traced vertically first can be represented as a quad.
+    # Its left edge closes the merged header immediately to its left.
+    doc = pdf.open()
+    page = doc.new_page()
+    page.draw_quad(pdf.Quad((100, 10), (100, 30), (200, 10), (200, 30)))
+    _, rules, _ = extract(page)
+    assert pdf.Rect(100, 10, 100, 30) in rules
