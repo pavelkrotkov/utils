@@ -51,6 +51,17 @@ def atomic(path, data):
             temp.unlink(missing_ok=True)
 
 
+def _read(entry):
+    # Validate the record before copying any files from a resumed run.
+    # dict() also accepts a list of pairs, which is not an audit record.
+    data = json.loads(entry.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not all(
+        isinstance(data.get(k), dict) for k in ("audit", "images")
+    ):
+        raise ConversionError("Invalid page cache metadata")
+    return data
+
+
 def stage_page(page, models, cache, output, engine):
     start = time.monotonic()
     key = page_key(page, engine)
@@ -58,7 +69,7 @@ def stage_page(page, models, cache, output, engine):
     entry = folder / "result.json"
     hit = entry.is_file()
     if hit:
-        data: dict[str, Any] = json.loads(entry.read_text(encoding="utf-8"))
+        data: dict[str, Any] = _read(entry)
     else:
         body, report = convert_page(page, models, folder, "img")
         images = {
@@ -67,6 +78,8 @@ def stage_page(page, models, cache, output, engine):
         }
         data = dict(text=body, audit=report, images=images)
         atomic(entry, json.dumps(data).encode())
+    # Cache keys are page-local. Figure URLs must also distinguish the
+    # document and occurrence so separate outputs can share a directory.
     doc_id = hashlib.sha256(output.name.encode()).hexdigest()[:20]
     relative = Path("figures") / doc_id / f"p{page.number + 1}-{key[:16]}"
     body = data["text"]

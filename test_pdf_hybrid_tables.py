@@ -159,3 +159,14 @@ def test_reversed_quad_still_closes_header():
     page.draw_quad(pdf.Quad((100, 10), (100, 30), (200, 10), (200, 30)))
     _, rules, _ = extract(page)
     assert pdf.Rect(100, 10, 100, 30) in rules
+
+
+def test_fill_and_stroke_on_same_header_boundary():
+    from pdf_hybrid.layout import regions
+
+    # A shared heading sits just above the detected data rows. The fill
+    # and stroke each contribute the left edge, offset by half a point.
+    rules = [pdf.Rect(x, 40, x, 90) for x in (20, 80, 140)]
+    rules.extend(pdf.Rect(x, y, x, 40) for x, y in [(20, 15), (20, 15.5), (140, 15.5)])
+    groups, _ = regions([("table", (30, 100, 300, 180))], [], rules)
+    assert groups[0].box.y0 == 15

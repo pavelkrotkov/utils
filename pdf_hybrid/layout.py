@@ -47,9 +47,16 @@ def _extend(r, rules):
     cross = [q.y0 for q in rules if _crossing(r, q)]
     if len(cross) >= 2:
         r.y0 = min(cross)
-        joins = [q.y0 for q in rules if _joins(r, q)]
-        if len(joins) == 2 and joins[0] == joins[1]:
-            r.y0 = joins[0]
+        _extend_header(r, rules)
+
+
+def _extend_header(r, rules):
+    # A fill edge and its stroke may occupy the same x coordinate.
+    # Count distinct boundaries and tolerate a half-point stroke offset.
+    edges = [q for q in rules if _joins(r, q)]
+    tops = [q.y0 for q in edges]
+    if len({round(q.x0) for q in edges}) == 2 and max(tops) - min(tops) < 1:
+        r.y0 = min(tops)
 
 
 def _distinct(boxes, rules):

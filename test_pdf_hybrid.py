@@ -86,3 +86,19 @@ def test_visible_footer_cannot_mask_raster_body(tmp_path):
     body, report = convert_page(page, models, tmp_path, "asset")
     assert report["fallbacks"] == 1
     assert body.count("Footer") == 1 and body.index("Raster content") < body.index("Footer")
+
+
+def test_malformed_cached_metadata_fails_before_copy(tmp_path):
+    from unittest.mock import patch
+
+    from pdf_hybrid.cache import stage_page
+
+    # A valid JSON object can still be an invalid cache record.
+    entry = tmp_path / "key" / "result.json"
+    entry.parent.mkdir()
+    entry.write_text('{"text":"cached","audit":[],"images":{}}')
+    with (
+        patch("pdf_hybrid.cache.page_key", return_value="key"),
+        pytest.raises(ConversionError, match="cache"),
+    ):
+        stage_page(MagicMock(), None, tmp_path, tmp_path / "result.md", "cpu")

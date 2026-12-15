@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from itertools import pairwise
 
+import numpy as np
 import pymupdf as pdf
 
 
@@ -67,7 +68,10 @@ def _hidden(span, direction):
 def _white(pix, box):
     # White headers on dark fills are real text.
     r = box.irect & pix.irect
-    return all(pix.pixel(x, y)[0] > 245 for x in range(r.x0, r.x1) for y in range(r.y0, r.y1))
+    # The pixmap already has the page rotation applied. Use a view of its
+    # samples to avoid copying the page or crossing into Python per pixel.
+    gray = np.frombuffer(pix.samples_mv, np.uint8).reshape(pix.height, pix.width)
+    return bool((gray[r.y0 : r.y1, r.x0 : r.x1] > 245).all())
 
 
 def _shape(item):
