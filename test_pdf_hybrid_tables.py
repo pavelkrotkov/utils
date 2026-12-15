@@ -170,3 +170,7 @@ def test_fill_and_stroke_on_same_header_boundary():
     rules.extend(pdf.Rect(x, y, x, 40) for x, y in [(20, 15), (20, 15.5), (140, 15.5)])
     groups, _ = regions([("table", (30, 100, 300, 180))], [], rules)
     assert groups[0].box.y0 == 15
+    # A divided heading can also have a central vertical stroke.
+    rules.append(pdf.Rect(80, 15, 80, 40))
+    groups, _ = regions([("table", (30, 100, 300, 180))], [], rules)
+    assert groups[0].box.y0 == 15

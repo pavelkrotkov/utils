@@ -55,7 +55,7 @@ def _extend_header(r, rules):
     # Count distinct boundaries and tolerate a half-point stroke offset.
     edges = [q for q in rules if _joins(r, q)]
     tops = [q.y0 for q in edges]
-    if len({round(q.x0) for q in edges}) == 2 and max(tops) - min(tops) < 1:
+    if len({round(q.x0) for q in edges}) >= 2 and max(tops) - min(tops) < 1:
         r.y0 = min(tops)
 
 
