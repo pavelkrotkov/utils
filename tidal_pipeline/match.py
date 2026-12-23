@@ -247,6 +247,9 @@ def score_candidate(
     context = _build_feature_context(album, hit)
     features = _extract_features_from_context(context)
     score = _apply_penalties_with_context(base_score(features, active_weights), features, context)
+    # A pre-release track often has the same title, artist and cover as the album.
+    if hit.album_type == "SINGLE":
+        score *= 0.25
     return score, features
 
 
@@ -507,6 +510,8 @@ def search_candidates_for_album(
                 artists=hit.artists,
                 release_date=hit.release_date,
                 copyright=hit.copyright,
+                album_type=hit.album_type,
+                cover_url=hit.cover_url,
                 score=score,
                 features=features,
                 queries=[query_candidate.query],
@@ -568,6 +573,8 @@ def score_manual_candidate(
         artists=detail.artists,
         release_date=detail.release_date,
         copyright=detail.copyright,
+        album_type=detail.album_type,
+        cover_url=detail.cover_url,
     )
     score, features = score_candidate(album, hit, weights)
     return Candidate(
@@ -576,6 +583,8 @@ def score_manual_candidate(
         artists=detail.artists,
         release_date=detail.release_date,
         copyright=detail.copyright,
+        album_type=detail.album_type,
+        cover_url=detail.cover_url,
         score=score,
         features=features,
         track_count=detail.track_count,
@@ -593,16 +602,22 @@ def choose_auto_candidate(
         return None, ""
 
     top = ordered[0]
-    title_signal = top.features.get("title", 0.0)
     artist_signal = max(
         top.features.get("performer", 0.0),
         top.features.get("ensemble", 0.0),
         top.features.get("conductor", 0.0),
     )
     label_signal = top.features.get("label", 0.0)
+    if not artist_signal and not label_signal:
+        return None, ""
     if top.score >= score_threshold:
         return top, f"score>={score_threshold:.2f}"
 
+    return _recent_choice(top, recent_year, recent_threshold, artist_signal, label_signal)
+
+
+def _recent_choice(top, recent_year, recent_threshold, artist_signal, label_signal):
+    title_signal = top.features.get("title", 0.0)
     release_year = extract_year(top.release_date) or ""
     if release_year == str(recent_year) and top.score > recent_threshold:
         if title_signal >= 0.25:

@@ -76,6 +76,9 @@ class Candidate:
     has_queries: bool = field(default=True, repr=False)
     has_details_fetched: bool = field(default=True, repr=False)
 
+    album_type: str = ""
+    cover_url: str = ""
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Candidate:
         return cls(
@@ -84,6 +87,8 @@ class Candidate:
             artists=parse_list(data.get("artists")),
             release_date=parse_string(data.get("release_date")),
             copyright=parse_string(data.get("copyright")),
+            album_type=parse_string(data.get("album_type")),
+            cover_url=parse_string(data.get("cover_url")),
             track_count=data.get("track_count"),
             score=float(data.get("score", 0.0) or 0.0),
             features=parse_float_dict(data.get("features")),
@@ -102,6 +107,10 @@ class Candidate:
             "release_date": self.release_date,
             "copyright": self.copyright,
         }
+        if self.album_type:
+            result["album_type"] = self.album_type
+        if self.cover_url:
+            result["cover_url"] = self.cover_url
         if self.has_track_count:
             result["track_count"] = self.track_count
         result["score"] = self.score

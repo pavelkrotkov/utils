@@ -21,6 +21,10 @@ Linting (optional):
 - `ruff check .`
 - `ruff format --check .`
 
+Gramophone cover matching uses Pillow, ImageHash, NumPy and scikit-image locally.
+Run the PEP 723 script with uv. For the optional artwork tests, run
+`uv run --no-project --with requests --with Pillow --with ImageHash --with scikit-image python -B -m unittest discover -p 'test_tidal*.py'`.
+
 Python environment setup:
 - Dependencies use PEP 723 and `uv run`; Whisper adds pyannote only for `--diarization`. No manual install needed.
 
