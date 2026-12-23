@@ -57,6 +57,18 @@ class AlbumHit:
     cover_url: str = ""
     album_type: str = ""
 
+    @classmethod
+    def from_dict(cls, candidate: dict) -> AlbumHit:
+        return cls(
+            id=parse_string(candidate.get("id")),
+            cover_url=parse_string(candidate.get("cover_url")),
+            album_type=parse_string(candidate.get("album_type")),
+            title=parse_string(candidate.get("title")),
+            artists=parse_list(candidate.get("artists")),
+            release_date=parse_string(candidate.get("release_date")),
+            copyright=parse_string(candidate.get("copyright")),
+        )
+
 
 @dataclass
 class AlbumDetail:
@@ -91,7 +103,7 @@ class CachedSearchBackend:
             for raw_candidate in record.get("candidates") or []:
                 if not isinstance(raw_candidate, dict):
                     continue
-                hit = self._candidate_to_album_hit(raw_candidate)
+                hit = AlbumHit.from_dict(raw_candidate)
                 self._details_by_id.setdefault(
                     hit.id,
                     AlbumDetail(
@@ -117,17 +129,6 @@ class CachedSearchBackend:
             return
         seen.add(hit.id)
         self._hits_by_query.setdefault(query, []).append(hit)
-
-    def _candidate_to_album_hit(self, candidate: dict) -> AlbumHit:
-        return AlbumHit(
-            id=parse_string(candidate.get("id")),
-            cover_url=parse_string(candidate.get("cover_url")),
-            album_type=parse_string(candidate.get("album_type")),
-            title=parse_string(candidate.get("title")),
-            artists=parse_list(candidate.get("artists")),
-            release_date=parse_string(candidate.get("release_date")),
-            copyright=parse_string(candidate.get("copyright")),
-        )
 
     def search_albums(self, query: str, limit: int = 5) -> list[AlbumHit]:
         return list(self._hits_by_query.get(query, []))[:limit]
@@ -562,13 +563,18 @@ class TidalClient(SearchBackend):
         resp = self._req("GET", "/searchResults", params=params)
         resp.raise_for_status()
         data = resp.json()
-        results = data["data"]
+        results = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(results, list):
+            raise ValueError("Expected a TIDAL search results list in data")
         if not results:
             return []
         search_node = results[0]
-        if search_node["type"] != "searchResults":
+        if not isinstance(search_node, dict) or search_node.get("type") != "searchResults":
             raise ValueError("Unexpected TIDAL search response")
-        included = {(x["type"], x["id"]): x for x in data.get("included", [])}
+        return self._search_hits(data, search_node, limit)
+
+    def _search_hits(self, data, search_node, limit):
+        included = {(x["type"], x["id"]): x for x in data.get("included") or []}
         albums = search_node.get("relationships", {}).get("albums", {}).get("data", [])
         return [
             self._album_hit(included[("albums", rel["id"])], included)

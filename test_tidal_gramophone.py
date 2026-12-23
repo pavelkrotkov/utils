@@ -38,6 +38,23 @@ class GramophoneTests(unittest.TestCase):
         self.assertEqual(client._req.call_args.kwargs["params"]["filter[query]"], "Bach")
         self.assertEqual(result[0].cover_url, "jpg")
 
+    def test_empty_and_malformed_search_responses(self):
+        client = TidalClient("test", "US")
+        client._req = Mock()
+        response = client._req.return_value
+        response.json.return_value = {"data": []}
+        self.assertEqual(client.search_albums("Bach"), [])
+        for payload in (None, {}, {"data": {}}, {"data": [None]}, {"data": [{}]}):
+            response.json.return_value = payload
+            with self.assertRaisesRegex(ValueError, "TIDAL"):
+                client.search_albums("Bach")
+
+    def test_sparse_cache_preserves_identifiable_hits(self):
+        row = ["Bach", "Player (Label)", "", ""]
+        partial = {"id": "7", "title": "Bach", "release_date": None, "copyright": None, "extra": 1}
+        cache = {queries(*row)[0]: [None, {}, partial, {"id": "8"}]}
+        self.assertEqual([h["id"] for h in rank(row, cache, 2025)], ["7", "8"])
+
     def test_full_recording_beats_single_and_old_edition(self):
         row = [
             "Britten Cello Suites",
@@ -133,6 +150,7 @@ class RankingRegressionTests(unittest.TestCase):
         backend = CachedSearchBackend([{"candidates": [Candidate.from_dict(data).to_dict()]}])
         self.assertEqual(backend.search_albums("q")[0].album_type, "SINGLE")
         result = score_manual_candidate(backend, AlbumInput(title="Songs"), "2", None)
+        assert result is not None
         self.assertEqual((result.album_type, result.cover_url), ("SINGLE", "cover"))
 
 
@@ -152,7 +170,7 @@ class ArtworkTests(unittest.TestCase):
     def test_matching_cover_beats_different_art_but_not_with_a_single(self):
         from unittest.mock import patch
 
-        from PIL import Image
+        Image = self.covers.Image
 
         reference = Image.linear_gradient("L").resize((128, 128))
         reference.paste(255, (31, 11, 64, 77))
@@ -195,7 +213,7 @@ class ArtworkTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
 
-        from PIL import Image
+        Image = self.covers.Image
 
         with patch.object(Image, "open", return_value=Image.new("L", (128, 128), 127)):
             self.assertIsNone(self.covers.read_cover(Path("."), "test"))

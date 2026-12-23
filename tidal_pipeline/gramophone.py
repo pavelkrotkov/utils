@@ -64,7 +64,7 @@ def rank_candidates(row, hits, year):
     slug = normalize(urlsplit(review).path.rstrip("/").split("/")[-1])
 
     def score(h):
-        hit = AlbumHit(**h)
+        hit = AlbumHit.from_dict(h)
         base, _ = score_candidate(album, hit)
         if hit.album_type == "SINGLE":
             return base

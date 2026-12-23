@@ -89,7 +89,7 @@ def collect(source, output):
             try:
                 return [asdict(h) for h in client.search_albums(q, 20)]
             except requests.HTTPError as exc:
-                if exc.response.status_code != 429 or attempt == 4:
+                if exc.response is None or exc.response.status_code != 429 or attempt == 4:
                     raise
                 time.sleep(10 * (attempt + 1))
 
@@ -106,7 +106,12 @@ def load_cache(output):
 def rank(row, cache, year, covers=None, comparison="combined"):
     from tidal_pipeline.gramophone import rank_candidates
 
-    hits = {h["id"]: h for q in queries(*row) for h in cache.get(q, [])}
+    hits = {
+        h["id"]: h
+        for q in queries(*row)
+        for h in cache.get(q, [])
+        if isinstance(h, dict) and h.get("id")
+    }
     ordered = rank_candidates(row, hits, year)
     if covers is None:
         return ordered
@@ -157,7 +162,7 @@ def main():
 def apply_metadata(cache, details):
     for hits in cache.values():
         for hit in hits:
-            if hit["id"] in details:
+            if isinstance(hit, dict) and hit.get("id") in details:
                 hit["album_type"] = details[hit["id"]][0]
 
 
