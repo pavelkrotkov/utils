@@ -12,13 +12,15 @@ import time
 import urllib.parse
 import webbrowser
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import requests
+
+from tidal_pipeline.serde import parse_list, parse_string
 
 TIDAL_AUTH_URL = "https://login.tidal.com/authorize"
 TIDAL_TOKEN_URL = "https://auth.tidal.com/v1/oauth2/token"
@@ -52,6 +54,20 @@ class AlbumHit:
     artists: list[str]
     release_date: str
     copyright: str
+    cover_url: str = ""
+    album_type: str = ""
+
+    @classmethod
+    def from_dict(cls, candidate: dict) -> AlbumHit:
+        return cls(
+            id=parse_string(candidate.get("id")),
+            cover_url=parse_string(candidate.get("cover_url")),
+            album_type=parse_string(candidate.get("album_type")),
+            title=parse_string(candidate.get("title")),
+            artists=parse_list(candidate.get("artists")),
+            release_date=parse_string(candidate.get("release_date")),
+            copyright=parse_string(candidate.get("copyright")),
+        )
 
 
 @dataclass
@@ -62,6 +78,8 @@ class AlbumDetail:
     release_date: str
     copyright: str
     track_count: int | None = None
+    album_type: str = ""
+    cover_url: str = ""
 
 
 @runtime_checkable
@@ -85,7 +103,7 @@ class CachedSearchBackend:
             for raw_candidate in record.get("candidates") or []:
                 if not isinstance(raw_candidate, dict):
                     continue
-                hit = self._candidate_to_album_hit(raw_candidate)
+                hit = AlbumHit.from_dict(raw_candidate)
                 self._details_by_id.setdefault(
                     hit.id,
                     AlbumDetail(
@@ -94,12 +112,13 @@ class CachedSearchBackend:
                         artists=hit.artists,
                         release_date=hit.release_date,
                         copyright=hit.copyright,
+                        album_type=hit.album_type,
+                        cover_url=hit.cover_url,
                         track_count=raw_candidate.get("track_count"),
                     ),
                 )
-                for query in raw_candidate.get("queries") or []:
-                    if query:
-                        self._add_query_hit(str(query), hit)
+                for query in filter(None, raw_candidate.get("queries") or []):
+                    self._add_query_hit(str(query), hit)
 
     def _add_query_hit(self, query: str, hit: AlbumHit) -> None:
         """Add a cached hit once per query, keeping metadata from the first occurrence."""
@@ -110,18 +129,6 @@ class CachedSearchBackend:
             return
         seen.add(hit.id)
         self._hits_by_query.setdefault(query, []).append(hit)
-
-    def _candidate_to_album_hit(self, candidate: dict) -> AlbumHit:
-        artists = candidate.get("artists") or []
-        if isinstance(artists, str):
-            artists = [artists]
-        return AlbumHit(
-            id=str(candidate.get("id") or ""),
-            title=str(candidate.get("title") or ""),
-            artists=[str(artist) for artist in artists if artist],
-            release_date=str(candidate.get("release_date") or ""),
-            copyright=str(candidate.get("copyright") or ""),
-        )
 
     def search_albums(self, query: str, limit: int = 5) -> list[AlbumHit]:
         return list(self._hits_by_query.get(query, []))[:limit]
@@ -303,6 +310,18 @@ def get_valid_token(token_file: Path) -> str:
     save_tokens(tokens, token_file)
     print("Authentication successful.")
     return tokens["access_token"]
+
+
+def _thumbnail(files):
+    sizes = {}
+    for file in files:
+        if not isinstance(file, dict):
+            continue
+        meta = file.get("meta")
+        width = meta.get("width") if isinstance(meta, dict) else None
+        if isinstance(width, (float, int)) and isinstance(file.get("href"), str):
+            sizes[abs(width - 320)] = file["href"]
+    return sizes[min(sizes)] if sizes else ""
 
 
 class TidalClient(SearchBackend):
@@ -540,92 +559,70 @@ class TidalClient(SearchBackend):
         return resp
 
     def search_albums(self, query: str, limit: int = 5) -> list[AlbumHit]:
-        encoded_query = urllib.parse.quote(query)
-        params = {"page[limit]": limit, "include": "albums.artists"}
-        try:
-            resp = self._req("GET", f"/searchResults/{encoded_query}", params=params)
-            if resp.status_code != 200:
-                return []
-            data = resp.json()
-        except Exception:
+        params = {"filter[query]": query, "include": "albums.artists,albums.coverArt"}
+        resp = self._req("GET", "/searchResults", params=params)
+        resp.raise_for_status()
+        data = resp.json()
+        results = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(results, list):
+            raise ValueError("Expected a TIDAL search results list in data")
+        if not results:
             return []
+        search_node = results[0]
+        if not isinstance(search_node, dict) or search_node.get("type") != "searchResults":
+            raise ValueError("Unexpected TIDAL search response")
+        return self._search_hits(data, search_node, limit)
 
-        search_node = data.get("data", {})
-        if not search_node or search_node.get("type") != "searchResults":
-            return []
+    def _search_hits(self, data, search_node, limit):
+        included = {(x["type"], x["id"]): x for x in data.get("included") or []}
+        albums = search_node.get("relationships", {}).get("albums", {}).get("data", [])
+        return [
+            self._album_hit(included[("albums", rel["id"])], included)
+            for rel in albums[:limit]
+            if rel.get("type") == "albums" and ("albums", rel["id"]) in included
+        ]
 
-        album_rels = search_node.get("relationships", {}).get("albums", {}).get("data", [])
-        included = data.get("included", [])
-        albums_lookup = {(x["type"], x["id"]): x for x in included if x.get("type") == "albums"}
-        artists_lookup = {(x["type"], x["id"]): x for x in included if x.get("type") == "artists"}
+    @staticmethod
+    def _cover_url(covers, included):
+        for cover in covers:
+            art = included.get(("artworks", cover.get("id")), {}).get("attributes", {})
+            if art.get("mediaType") == "IMAGE":
+                url = _thumbnail(art.get("files") or [])
+                if url:
+                    return url
+        return ""
 
-        hits: list[AlbumHit] = []
-        for rel in album_rels:
-            if rel.get("type") != "albums":
-                continue
-
-            album_obj = albums_lookup.get(("albums", rel["id"]))
-            if not album_obj:
-                continue
-
-            attr = album_obj.get("attributes", {})
-            cright = attr.get("copyright", "")
-            if isinstance(cright, dict):
-                cright = str(cright)
-
-            hit = AlbumHit(
-                id=album_obj["id"],
-                title=attr.get("title", ""),
-                release_date=attr.get("releaseDate", ""),
-                artists=[],
-                copyright=str(cright),
-            )
-
-            alb_art_rels = album_obj.get("relationships", {}).get("artists", {}).get("data", [])
-            for art_rel in alb_art_rels:
-                art_obj = artists_lookup.get(("artists", art_rel["id"]))
-                if art_obj:
-                    hit.artists.append(art_obj.get("attributes", {}).get("name", ""))
-
-            hits.append(hit)
-
-        return hits
+    @staticmethod
+    def _album_hit(item, included):
+        attr = item.get("attributes", {})
+        rel = item.get("relationships") or {}
+        artists = [
+            included.get(("artists", a["id"]), {}).get("attributes", {}).get("name")
+            for a in rel.get("artists", {}).get("data") or []
+        ]
+        return AlbumHit(
+            id=item["id"],
+            title=parse_string(attr.get("title")),
+            artists=list(filter(None, artists)),
+            album_type=parse_string(attr.get("albumType")),
+            release_date=parse_string(attr.get("releaseDate")),
+            copyright=str(attr.get("copyright") or ""),
+            cover_url=TidalClient._cover_url(rel.get("coverArt", {}).get("data") or [], included),
+        )
 
     def get_album_details(self, album_id: str) -> AlbumDetail | None:
-        try:
-            params = {"include": "artists"}
-            resp = self._req("GET", f"/albums/{album_id}", params=params)
-            if resp.status_code != 200:
-                return None
-            data = resp.json()
-        except Exception:
+        resp = self._req("GET", f"/albums/{album_id}", params={"include": "artists,coverArt"})
+        if resp.status_code == 404:
             return None
-
+        resp.raise_for_status()
+        data = resp.json()
         item = data.get("data")
         if not item or item.get("type") != "albums":
             return None
-
-        attr = item.get("attributes", {})
-        cright = attr.get("copyright", "")
-        if isinstance(cright, dict):
-            cright = str(cright)
-
-        artists: list[str] = []
-        included = data.get("included", [])
-        artists_lookup = {(x["type"], x["id"]): x for x in included if x.get("type") == "artists"}
-        rel_artists = item.get("relationships", {}).get("artists", {}).get("data", [])
-        for art_rel in rel_artists:
-            art_obj = artists_lookup.get(("artists", art_rel["id"]))
-            if art_obj:
-                artists.append(art_obj.get("attributes", {}).get("name", ""))
-
+        included = {(x["type"], x["id"]): x for x in data.get("included", [])}
+        hit = self._album_hit(item, included)
         return AlbumDetail(
-            id=item.get("id", album_id),
-            title=attr.get("title", ""),
-            release_date=attr.get("releaseDate", ""),
-            artists=artists,
-            copyright=str(cright),
-            track_count=attr.get("numberOfItems"),
+            **asdict(hit), track_count=item.get("attributes", {}).get("numberOfItems")
         )
 
     def _get_album_tracks_v1(self, album_id: str) -> list[str]:

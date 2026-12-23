@@ -313,7 +313,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--auto-recent-year",
         type=int,
-        default=2025,
+        default=datetime.now().year,
         help="Also auto-select when the top release year matches this year and score clears the recent threshold",
     )
     parser.add_argument(

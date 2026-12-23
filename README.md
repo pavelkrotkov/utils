@@ -386,6 +386,33 @@ Train scoring weights from labelled truth records:
 uv run ./tidal_match_from_json.py albums.json --train-coverage --training-out tidal_match_training.json
 ```
 
+#### Gramophone ranking and local cover matching
+
+Use `tidal_gramophone.py` for a JSON array of four-element rows containing
+the title, credits with the label in parentheses, cover URL and review URL.
+The interactive importer above retains its own automatic acceptance thresholds.
+Gramophone ranking returns five suggestions per row for manual review.
+
+```bash
+uv run tidal_gramophone.py rows.json search.jsonl --year 2026
+uv run tidal_gramophone.py rows.json search.jsonl --year 2026 --offline --covers covers
+```
+
+The first run uses TIDAL client credentials for the US catalog. The second
+uses only local data after uv has installed dependencies. Repeat `--extra FILE`
+to load supplemental query caches. Use `--details FILE` for JSON lines of
+`[album_id, [album_type, track_count, duration, availability]]`.
+
+The optional cover directory contains a PNG for each source or TIDAL image,
+named with the SHA-256 hex digest of its UTF-8 URL and a `.png` suffix.
+Use `tidal_pipeline.covers.thumbnail_path(directory, url)` to build paths.
+The comparison reads these files locally. It does not download missing art.
+Missing or blank images leave the text winner in place when its cover cannot
+be evaluated. Only full albums among the next two results can move up.
+The default compares 64-bit perceptual hashes and checks borderline cases
+with SSIM. Use `--comparison phash` or `--comparison ssim` for a single method.
+Covers can repeat across releases, so check the work, edition and artists.
+
 #### Evaluation
 
 Measure matching quality offline against a truth file (no API calls):

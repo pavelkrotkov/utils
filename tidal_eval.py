@@ -111,12 +111,29 @@ class RecordResult:
         self.auto_correct = (auto_id == ground_truth_id) if auto_id else False
 
 
+def _replay_setting(review, key, override, legacy_default):
+    """Explicit CLI settings win. Older truth files may lack review metadata."""
+    if override is not None:
+        return override
+    value = review.get(key)
+    if value is None:
+        return legacy_default
+    return type(legacy_default)(value)
+
+
+def _rank_and_score(candidates, target_id):
+    for rank, candidate in enumerate(candidates, 1):
+        if candidate.id == target_id:
+            return rank, candidate.score
+    return 0, 0.0
+
+
 def evaluate_record(
     record: TruthRecord,
     weights: dict[str, float],
-    score_threshold: float,
-    recent_year: int,
-    recent_threshold: float,
+    score_threshold: float | None,
+    recent_year: int | None,
+    recent_threshold: float | None,
 ) -> RecordResult | None:
     """Evaluate a single truth record. Returns None if not evaluable."""
     status = record.choice.status
@@ -141,26 +158,15 @@ def evaluate_record(
         sleep_seconds=0,
     )
 
-    # Find the ground-truth candidate in the re-scored ordering
-    new_rank = 0
-    new_score = 0.0
-    for i, c in enumerate(rescored):
-        if c.id == ground_truth_id:
-            new_rank = i + 1
-            new_score = c.score
-            break
-
-    # Original score from truth record
-    original_score = 0.0
-    if record.chosen:
-        original_score = record.chosen.score
+    new_rank, new_score = _rank_and_score(rescored, ground_truth_id)
+    original_score = getattr(record.chosen, "score", 0.0)
 
     # Auto-selection replay
     auto_candidate, auto_reason = choose_auto_candidate(
         rescored,
-        score_threshold,
-        recent_year,
-        recent_threshold,
+        _replay_setting(record.review, "auto_threshold", score_threshold, 0.85),
+        _replay_setting(record.review, "recent_year", recent_year, 2025),
+        _replay_setting(record.review, "recent_threshold", recent_threshold, 0.50),
     )
     auto_id = auto_candidate.id if auto_candidate else None
 
@@ -389,20 +395,20 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--threshold",
         type=float,
-        default=0.85,
-        help="Auto-select score threshold (default: 0.85)",
+        default=None,
+        help="Auto-select score threshold (default: recorded value, otherwise 0.85)",
     )
     p.add_argument(
         "--recent-year",
         type=int,
-        default=2025,
-        help="Recent release year for relaxed threshold (default: 2025)",
+        default=None,
+        help="Recent release year for relaxed threshold (default: recorded value, otherwise 2025)",
     )
     p.add_argument(
         "--recent-threshold",
         type=float,
-        default=0.50,
-        help="Relaxed threshold for recent releases (default: 0.50)",
+        default=None,
+        help="Relaxed threshold for recent releases (default: recorded value, otherwise 0.50)",
     )
     p.add_argument(
         "--min-precision",
