@@ -136,7 +136,7 @@ def pdf(src_path, dst_path, pattern, new):
                         if any(box.intersects(link) for link in links):
                             raise ValueError(f"Linked text match on page {page.number + 1}")
                         # Only touch the middle of the glyphs to spare adjacent lines.
-                        dx, dy = box.width * 0.04, box.height * 0.4
+                        dx, dy = min(box.width * 0.04, 0.25), box.height * 0.4
                         box += (dx, dy, -dx, -dy)
                         page.add_redact_annot(box, fill=False, cross_out=False)
                         edits.append((first["origin"], span, box.width))
@@ -157,11 +157,27 @@ def pdf(src_path, dst_path, pattern, new):
     return count
 
 
-def edit_file(target_path, pattern, new):
+def patterns(terms, loose):
+    separator = r"[\s'‘’ʼ]"
+    if loose:
+        terms = [re.sub(separator, "", term) for term in terms]
+    if not terms or not all(terms):
+        raise ValueError("Each search term must contain searchable characters")
+    alternatives = [
+        (separator + "*").join(map(re.escape, term)) if loose else re.escape(term)
+        for term in sorted(set(terms), key=len, reverse=True)
+    ]
+    body = "(?:" + "|".join(alternatives) + ")"
+    return re.compile(body, re.I), re.compile(rf"\(\s*{body}\s*\)|{body}", re.I)
+
+
+def edit_file(target_path, pattern, name_pattern, new):
     edit = {".pdf": pdf, ".epub": epub}.get(target_path.suffix.lower())
     if not edit or not target_path.is_file():
         raise ValueError("Expected an existing PDF or EPUB")
-    stem = pattern.sub(lambda _: new, target_path.stem)
+    stem = name_pattern.sub(lambda _: new, target_path.stem)
+    if not new and stem != target_path.stem:
+        stem = stem.strip()
     if not stem:
         raise ValueError("Replacement would leave an empty filename")
     dest_path = target_path.with_name(stem + target_path.suffix)
@@ -206,29 +222,47 @@ def verify_output(target_path, scratch_path):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("files", nargs="+", type=Path, metavar="FILE")
-    parser.add_argument("old", metavar="OLD")
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        usage="%(prog)s [--loose] FILE [FILE ...] OLD NEW\n       %(prog)s [--loose] --list TXT FILE [FILE ...] NEW",
+    )
+    parser.add_argument(
+        "--list", type=Path, metavar="TXT", help="Read search terms from UTF-8 TXT instead of OLD"
+    )
+    parser.add_argument(
+        "--loose", action="store_true", help="Ignore whitespace and apostrophes between characters"
+    )
+    parser.add_argument("files", nargs="+", metavar="FILE")
     parser.add_argument("new", metavar="NEW")
     args = parser.parse_args(argv)
-    if not args.old or any(c in args.new for c in "\r\n"):
-        parser.error("Supply nonempty search text and a single-line replacement")
-    pattern = re.compile(re.escape(args.old), re.IGNORECASE)
+    if any(c in args.new for c in "\r\n"):
+        parser.error("Supply a single-line replacement")
+    try:
+        if args.list:
+            lines = args.list.read_text(encoding="utf-8-sig").splitlines()
+            terms = [line.strip() for line in lines if line.strip()]
+        else:
+            if len(args.files) < 2:
+                parser.error("Expected FILE [FILE ...] OLD NEW or --list TXT FILE [FILE ...] NEW")
+            terms = [args.files.pop()]
+        pattern, name_pattern = patterns(terms, args.loose)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     seen = set()
     failed = False
     total = 0
-    for src_path in args.files:
+    for src_path in map(Path, args.files):
         try:
             resolved_path = src_path.resolve()
             if (
                 src_path.is_symlink()
-                and pattern.sub(lambda _: args.new, resolved_path.stem) != resolved_path.stem
+                and name_pattern.sub(lambda _: args.new, resolved_path.stem) != resolved_path.stem
             ):
                 raise ValueError("Pass the file directly to rename a symlinked file")
             if resolved_path in seen:
                 continue
             seen.add(resolved_path)
-            count, dest_path = edit_file(resolved_path, pattern, args.new)
+            count, dest_path = edit_file(resolved_path, pattern, name_pattern, args.new)
             seen.add(dest_path)
             total += count + (dest_path.name != resolved_path.name)
             print(

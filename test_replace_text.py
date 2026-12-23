@@ -76,3 +76,21 @@ def test_batch(tmp_path):
         original = protected_path.read_bytes()
         assert run(protected_path, "old", "New") == 2
         assert protected_path.read_bytes() == original
+
+
+def test_watermarks(tmp_path):
+    terms = tmp_path / "marks.txt"
+    terms.write_text("\ufeffmark\n\nMark.org\nReader's Copy\n", encoding="utf-8")
+    pdf = tmp_path / "Title ( m A'rK.org ).pdf"
+    with fitz.open() as doc:
+        doc.new_page().insert_text((72, 72), "M a'r k.org ReaderS Copy")
+        doc.save(pdf)
+    epub = tmp_path / "Novel (1999) ( R ead’er s Copy ).epub"
+    with ZipFile(epub, "w") as book:
+        book.writestr("mimetype", "application/epub+zip")
+        book.writestr("ch.xhtml", "<html><body>m <b>A’ r</b>K.org markXorg</body></html>")
+    assert run("--list", terms, "--loose", pdf, epub, "") == 0
+    with fitz.open(tmp_path / "Title.pdf") as doc:
+        assert not doc[0].get_text().strip()
+    with ZipFile(tmp_path / "Novel (1999).epub") as book:
+        assert "".join(etree.fromstring(book.read("ch.xhtml")).itertext()).strip() == "Xorg"
