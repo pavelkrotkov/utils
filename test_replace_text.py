@@ -21,7 +21,8 @@ def test_batch(tmp_path):
     with ZipFile(epub, "w") as book:
         book.writestr("mimetype", "application/epub+zip")
         book.writestr(
-            "ch.xhtml", "<html><body><p>o<b>LD.</b>Old.</p><script>Old.</script></body></html>"
+            "ch.xhtml",
+            "<html><body><p>o<b>LD.</b>Old.</p><script>Old.</script><p>old<!-- note -->X<b>.</b><?note x?>Old.</p></body></html>",
         )
     files = [str(pdf), str(epub)]
     assert run(*files, "old.", "NeW") == 0
@@ -42,6 +43,7 @@ def test_batch(tmp_path):
     with ZipFile(epub) as book:
         root = etree.fromstring(book.read("ch.xhtml"))
         assert "".join(root[0][0].itertext()) == "NeWNeW"
+        assert "".join(root[0][2].itertext()) == "oldX.NeW"
         assert root.findtext(".//script") == "Old."
     unchanged = pdf.read_bytes()
     assert run(*files, "missing", "") == 1
@@ -56,3 +58,21 @@ def test_batch(tmp_path):
     assert epub.read_bytes() == b"broken"
     with fitz.open(tmp_path / "Book.pdf") as doc:
         assert doc[0].get_text().strip() == "oldX"
+
+    for kind in ("linked", "invisible"):
+        protected_path = tmp_path / f"{kind}.pdf"
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_text((72, 72), "Old", render_mode=3 if kind == "invisible" else 0)
+            if kind == "linked":
+                page.insert_link(
+                    {
+                        "kind": fitz.LINK_URI,
+                        "from": page.search_for("Old")[0],
+                        "uri": "https://example.org",
+                    }
+                )
+            doc.save(protected_path)
+        original = protected_path.read_bytes()
+        assert run(protected_path, "old", "New") == 2
+        assert protected_path.read_bytes() == original

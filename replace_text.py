@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --script
+#!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.10"
 # dependencies = ["pymupdf==1.26.7", "lxml>=5"]
@@ -39,9 +39,9 @@ def edit_body(body, pattern, replacement):
     }
     nodes = []
     count = 0
-    events = etree.iterwalk(body, events=("start", "end"))
+    events = etree.iterwalk(body, events=("start", "end", "comment", "pi"))
     for event, el in events:
-        tag = etree.QName(el).localname.lower()
+        tag = etree.QName(el).localname.lower() if isinstance(el.tag, str) else ""
         skip = tag in {"script", "style", "svg", "math"}
         if skip and event == "start":
             events.skip_subtree()
@@ -75,9 +75,9 @@ def replace_run(nodes, pattern, new):
     return len(matches)
 
 
-def epub(src, dst, pattern, new):
+def epub(src_path, dst_path, pattern, new):
     count = 0
-    with ZipFile(src) as book, ZipFile(dst, "w") as out:
+    with ZipFile(src_path) as book, ZipFile(dst_path, "w") as out:
         out.writestr("mimetype", book.read("mimetype"), compress_type=ZIP_STORED)
         for item in book.infolist():
             if item.filename == "mimetype":
@@ -110,15 +110,16 @@ def replacement_font(flags, new):
     raise ValueError("Unsupported character in replacement")
 
 
-def pdf(src, dst, pattern, new):
+def pdf(src_path, dst_path, pattern, new):
     count = 0
     flags = fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES
-    with fitz.open(src) as doc:
+    with fitz.open(src_path) as doc:
         if doc.needs_pass or doc.get_sigflags() > 0 or doc.metadata["encryption"]:
             raise ValueError("Password-protected or signed PDF")
         for page in doc:
             if any(page.annots(types=[fitz.PDF_ANNOT_REDACT])):
                 raise ValueError("PDF contains pending redactions")
+            links = [link["from"] for link in page.get_links()]
             edits = []
             for block in page.get_text("rawdict", flags=flags)["blocks"]:
                 for line in block.get("lines", []):
@@ -128,8 +129,12 @@ def pdf(src, dst, pattern, new):
                             raise ValueError(f"Rotated match on page {page.number + 1}")
                         first, span = chars[m.start()]
                         box = fitz.Rect(first["bbox"])
-                        for char, _ in chars[m.start() : m.end()]:
+                        for char, style in chars[m.start() : m.end()]:
+                            if not style["alpha"] or not (style["char_flags"] & 0x18):
+                                raise ValueError(f"Invisible text match on page {page.number + 1}")
                             box |= fitz.Rect(char["bbox"])
+                        if any(box.intersects(link) for link in links):
+                            raise ValueError(f"Linked text match on page {page.number + 1}")
                         # Only touch the middle of the glyphs to spare adjacent lines.
                         dx, dy = box.width * 0.04, box.height * 0.4
                         box += (dx, dy, -dx, -dy)
@@ -148,54 +153,54 @@ def pdf(src, dst, pattern, new):
                 writer.append(origin, new, font=font, fontsize=size)
                 writer.write_text(page, color=fitz.sRGB_to_pdf(span["color"]))
         if count:
-            doc.save(dst, garbage=4, deflate=True)
+            doc.save(dst_path, garbage=4, deflate=True)
     return count
 
 
-def edit_file(target, pattern, new):
-    edit = {".pdf": pdf, ".epub": epub}.get(target.suffix.lower())
-    if not edit or not target.is_file():
+def edit_file(target_path, pattern, new):
+    edit = {".pdf": pdf, ".epub": epub}.get(target_path.suffix.lower())
+    if not edit or not target_path.is_file():
         raise ValueError("Expected an existing PDF or EPUB")
-    stem = pattern.sub(lambda _: new, target.stem)
+    stem = pattern.sub(lambda _: new, target_path.stem)
     if not stem:
         raise ValueError("Replacement would leave an empty filename")
-    dest = target.with_name(stem + target.suffix)
-    rename = stem != target.stem
+    dest_path = target_path.with_name(stem + target_path.suffix)
+    rename = stem != target_path.stem
     # On case-insensitive volumes a case-only rename refers to the same entry.
     same_entry = (
         rename
-        and dest.exists()
-        and not dest.is_symlink()
-        and dest.samefile(target)
-        and target.stat().st_nlink == 1
+        and dest_path.exists()
+        and not dest_path.is_symlink()
+        and dest_path.samefile(target_path)
+        and target_path.stat().st_nlink == 1
     )
-    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
-        scratch = Path(tmp) / target.name
-        count = edit(target, scratch, pattern, new)
+    with tempfile.TemporaryDirectory(dir=target_path.parent) as tmp:
+        scratch_path = Path(tmp) / target_path.name
+        count = edit(target_path, scratch_path, pattern, new)
         if count:
-            verify_output(target, scratch)
-            shutil.copymode(target, scratch)
+            verify_output(target_path, scratch_path)
+            shutil.copymode(target_path, scratch_path)
         if rename and not same_entry:
             # Exclusive creation protects existing destinations, including broken symlinks.
-            dest.hardlink_to(scratch if count else target)
-            target.unlink()
+            dest_path.hardlink_to(scratch_path if count else target_path)
+            target_path.unlink()
         else:
             if same_entry:
-                target.rename(dest)
+                target_path.rename(dest_path)
             if count:
-                scratch.replace(dest)
-    return count, dest
+                scratch_path.replace(dest_path)
+    return count, dest_path
 
 
-def verify_output(target, scratch):
-    if target.suffix.lower() == ".pdf":
-        with fitz.open(target) as original, fitz.open(scratch) as result:
+def verify_output(target_path, scratch_path):
+    if target_path.suffix.lower() == ".pdf":
+        with fitz.open(target_path) as original, fitz.open(scratch_path) as result:
             if result.is_repaired or result.page_count != original.page_count:
                 raise ValueError("PDF failed verification")
             for page in result:
                 page.get_text()
     else:
-        with ZipFile(scratch) as book:
+        with ZipFile(scratch_path) as book:
             if book.testzip() is not None:
                 raise ValueError("EPUB failed verification")
 
@@ -212,23 +217,27 @@ def main(argv=None):
     seen = set()
     failed = False
     total = 0
-    for src in args.files:
+    for src_path in args.files:
         try:
-            path = src.resolve()
-            if src.is_symlink() and pattern.sub(lambda _: args.new, path.stem) != path.stem:
-                raise ValueError("Pass the target directly to rename a symlinked file")
-            if path in seen:
+            resolved_path = src_path.resolve()
+            if (
+                src_path.is_symlink()
+                and pattern.sub(lambda _: args.new, resolved_path.stem) != resolved_path.stem
+            ):
+                raise ValueError("Pass the file directly to rename a symlinked file")
+            if resolved_path in seen:
                 continue
-            seen.add(path)
-            count, dest = edit_file(path, pattern, args.new)
-            seen.add(dest)
-            total += count + (dest != path)
+            seen.add(resolved_path)
+            count, dest_path = edit_file(resolved_path, pattern, args.new)
+            seen.add(dest_path)
+            total += count + (dest_path.name != resolved_path.name)
             print(
-                f"{src}: {count} text replacement(s)" + (f" → {dest.name}" if dest != path else "")
+                f"{src_path}: {count} text replacement(s)"
+                + (f" → {dest_path.name}" if dest_path.name != resolved_path.name else "")
             )
         except Exception as exc:
             failed = True
-            print(f"{src}: {exc}", file=sys.stderr)
+            print(f"{src_path}: {exc}", file=sys.stderr)
     return 2 if failed else 0 if total else 1
 
 
