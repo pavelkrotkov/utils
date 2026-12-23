@@ -3,7 +3,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["pymupdf==1.26.7", "lxml>=5"]
 # ///
-"""Edit PDFs and EPUBs in place without backups. Match literal text case-insensitively.
+"""Edit PDF and EPUB contents and filenames in place without backups. Match literal text case-insensitively.
 Insert the replacement exactly as typed. Use '' to delete."""
 
 import argparse
@@ -84,7 +84,7 @@ def epub(src, dst, pattern, new):
                 continue
             data = book.read(item)
             if item.filename.lower().endswith((".xhtml", ".html", ".htm")):
-                parser = etree.XMLParser(resolve_entities=False, no_network=True)
+                parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
                 try:
                     tree = etree.parse(io.BytesIO(data), parser)
                 except etree.XMLSyntaxError as exc:
@@ -156,24 +156,48 @@ def edit_file(target, pattern, new):
     edit = {".pdf": pdf, ".epub": epub}.get(target.suffix.lower())
     if not edit or not target.is_file():
         raise ValueError("Expected an existing PDF or EPUB")
+    stem = pattern.sub(lambda _: new, target.stem)
+    if not stem:
+        raise ValueError("Replacement would leave an empty filename")
+    dest = target.with_name(stem + target.suffix)
+    rename = stem != target.stem
+    # On case-insensitive volumes a case-only rename refers to the same entry.
+    same_entry = (
+        rename
+        and dest.exists()
+        and not dest.is_symlink()
+        and dest.samefile(target)
+        and target.stat().st_nlink == 1
+    )
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         scratch = Path(tmp) / target.name
         count = edit(target, scratch, pattern, new)
-        if not count:
-            return 0
-        if edit is pdf:
-            with fitz.open(target) as original, fitz.open(scratch) as result:
-                if result.is_repaired or result.page_count != original.page_count:
-                    raise ValueError("PDF failed verification")
-                for page in result:
-                    page.get_text()
+        if count:
+            verify_output(target, scratch)
+            shutil.copymode(target, scratch)
+        if rename and not same_entry:
+            # Exclusive creation protects existing destinations, including broken symlinks.
+            dest.hardlink_to(scratch if count else target)
+            target.unlink()
         else:
-            with ZipFile(scratch) as book:
-                if book.testzip() is not None:
-                    raise ValueError("EPUB failed verification")
-        shutil.copymode(target, scratch)
-        scratch.replace(target)
-        return count
+            if same_entry:
+                target.rename(dest)
+            if count:
+                scratch.replace(dest)
+    return count, dest
+
+
+def verify_output(target, scratch):
+    if target.suffix.lower() == ".pdf":
+        with fitz.open(target) as original, fitz.open(scratch) as result:
+            if result.is_repaired or result.page_count != original.page_count:
+                raise ValueError("PDF failed verification")
+            for page in result:
+                page.get_text()
+    else:
+        with ZipFile(scratch) as book:
+            if book.testzip() is not None:
+                raise ValueError("EPUB failed verification")
 
 
 def main(argv=None):
@@ -191,12 +215,17 @@ def main(argv=None):
     for src in args.files:
         try:
             path = src.resolve()
+            if src.is_symlink() and pattern.sub(lambda _: args.new, path.stem) != path.stem:
+                raise ValueError("Pass the target directly to rename a symlinked file")
             if path in seen:
                 continue
             seen.add(path)
-            count = edit_file(path, pattern, args.new)
-            total += count
-            print(f"{src}: {count} replacement(s)" if count else f"{src}: no matches, unchanged")
+            count, dest = edit_file(path, pattern, args.new)
+            seen.add(dest)
+            total += count + (dest != path)
+            print(
+                f"{src}: {count} text replacement(s)" + (f" → {dest.name}" if dest != path else "")
+            )
         except Exception as exc:
             failed = True
             print(f"{src}: {exc}", file=sys.stderr)

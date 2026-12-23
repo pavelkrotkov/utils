@@ -331,7 +331,9 @@ covers the Python converter process, including model load from cache. The defaul
 
 `uv run replace_text.py book.pdf story.epub "old text" "New text"`
 
-**Edits each file in place without a backup.** Matching ignores case and treats
+**Edits contents and filenames in place without a backup.** A filename match
+alone renames the file. Extensions stay intact. An empty stem or a name collision
+leaves the original untouched. Matching ignores case and treats
 punctuation literally. Use `""` to delete. EPUB matches can span inline tags.
 PDF matches must fit one horizontal line of selectable text. Fonts are approximate
 and longer replacements shrink to fit. Check the result visually.

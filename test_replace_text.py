@@ -13,7 +13,7 @@ def run(*args):
 
 
 def test_batch(tmp_path):
-    pdf = tmp_path / "sample.pdf"
+    pdf = tmp_path / "OLd.sample.pdf"
     with fitz.open() as doc:
         doc.new_page().insert_text((72, 72), "Old. OLD. oldX")
         doc.save(pdf)
@@ -25,6 +25,17 @@ def test_batch(tmp_path):
         )
     files = [str(pdf), str(epub)]
     assert run(*files, "old.", "NeW") == 0
+    assert not pdf.exists()
+    pdf = tmp_path / "NeWsample.pdf"
+    unchanged = pdf.read_bytes()
+    collision = tmp_path / "takensample.pdf"
+    collision.write_bytes(b"keep")
+    assert run(pdf, "new", "taken") == 2
+    assert collision.read_bytes() == b"keep" and pdf.read_bytes() == unchanged
+    assert run(pdf, "sample", "Book") == 0
+    pdf = tmp_path / "NeWBook.pdf"
+    assert pdf.read_bytes() == unchanged
+    files = [str(pdf), str(epub)]
     with fitz.open(pdf) as doc:
         text = doc[0].get_text()
         assert text.count("NeW") == 2 and "oldX" in text and "old." not in text.lower()
@@ -35,8 +46,13 @@ def test_batch(tmp_path):
     unchanged = pdf.read_bytes()
     assert run(*files, "missing", "") == 1
     assert pdf.read_bytes() == unchanged
+    assert run(epub, "BOOK", "Book") == 0
+    epub = tmp_path / "Book.epub"
+    assert epub in tmp_path.iterdir()
+    assert run(epub, "book", "") == 2
+    assert epub.exists()
     epub.write_bytes(b"broken")
     assert run(str(epub), str(pdf), "new", "") == 2
     assert epub.read_bytes() == b"broken"
-    with fitz.open(pdf) as doc:
+    with fitz.open(tmp_path / "Book.pdf") as doc:
         assert doc[0].get_text().strip() == "oldX"
