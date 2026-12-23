@@ -1,0 +1,42 @@
+import subprocess
+import xml.etree.ElementTree as etree
+from pathlib import Path
+from zipfile import ZipFile
+
+import pymupdf as fitz
+
+
+def run(*args):
+    return subprocess.run(
+        ["uv", "run", Path(__file__).with_name("replace_text.py"), *args], check=False
+    ).returncode
+
+
+def test_batch(tmp_path):
+    pdf = tmp_path / "sample.pdf"
+    with fitz.open() as doc:
+        doc.new_page().insert_text((72, 72), "Old. OLD. oldX")
+        doc.save(pdf)
+    epub = tmp_path / "book.epub"
+    with ZipFile(epub, "w") as book:
+        book.writestr("mimetype", "application/epub+zip")
+        book.writestr(
+            "ch.xhtml", "<html><body><p>o<b>LD.</b>Old.</p><script>Old.</script></body></html>"
+        )
+    files = [str(pdf), str(epub)]
+    assert run(*files, "old.", "NeW") == 0
+    with fitz.open(pdf) as doc:
+        text = doc[0].get_text()
+        assert text.count("NeW") == 2 and "oldX" in text and "old." not in text.lower()
+    with ZipFile(epub) as book:
+        root = etree.fromstring(book.read("ch.xhtml"))
+        assert "".join(root[0][0].itertext()) == "NeWNeW"
+        assert root.findtext(".//script") == "Old."
+    unchanged = pdf.read_bytes()
+    assert run(*files, "missing", "") == 1
+    assert pdf.read_bytes() == unchanged
+    epub.write_bytes(b"broken")
+    assert run(str(epub), str(pdf), "new", "") == 2
+    assert epub.read_bytes() == b"broken"
+    with fitz.open(pdf) as doc:
+        assert doc[0].get_text().strip() == "oldX"
