@@ -81,7 +81,7 @@ def test_batch(tmp_path):
 def test_watermarks(tmp_path):
     terms = tmp_path / "marks.txt"
     terms.write_text("\ufeffmark\n\nMark.org\nReader's Copy\n", encoding="utf-8")
-    pdf = tmp_path / "Title ( m A'rK.org ).pdf"
+    pdf = tmp_path / "Title ( ‘m A'rK.org’ ).pdf"
     with fitz.open() as doc:
         doc.new_page().insert_text((72, 72), "M a'r k.org ReaderS Copy")
         doc.save(pdf)

@@ -168,7 +168,8 @@ def patterns(terms, loose):
         for term in sorted(set(terms), key=len, reverse=True)
     ]
     body = "(?:" + "|".join(alternatives) + ")"
-    return re.compile(body, re.I), re.compile(rf"\(\s*{body}\s*\)|{body}", re.I)
+    padding = separator + "*" if loose else r"\s*"
+    return re.compile(body, re.I), re.compile(rf"\({padding}{body}{padding}\)|{body}", re.I)
 
 
 def edit_file(target_path, pattern, name_pattern, new):
