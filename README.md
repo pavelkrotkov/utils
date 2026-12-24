@@ -331,6 +331,14 @@ covers the Python converter process, including model load from cache. The defaul
 
 `uv run replace_text.py book.pdf story.epub "old text" "New text"`
 
+`uv run replace_text.py --loose --list marks.txt *.pdf *.epub ""`
+
+Put one search string per line in a UTF-8 file. Blank lines are skipped. All
+terms share the same replacement and the longest match at each position wins.
+`--loose` ignores spaces and apostrophes between characters in both the search
+terms and the documents. It can match across words. In filenames, parentheses
+around a whole match are included, so deleting `mark` removes `( mark )` too.
+
 **Edits contents and filenames in place without a backup.** A filename match
 alone renames the file. Extensions stay intact. An empty stem or a name collision
 leaves the original untouched. Matching ignores case and treats
