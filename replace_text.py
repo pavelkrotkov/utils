@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["pymupdf==1.26.7", "lxml>=5"]
+# dependencies = ["pymupdf==1.26.7", "lxml>=5", "regex"]
 # ///
 """Edit PDF and EPUB contents and filenames in place without backups. Match literal text case-insensitively.
-Insert the replacement exactly as typed. Use '' to delete."""
+Insert the replacement exactly as typed. Use '' to delete.
+Example: uv run replace_text.py --loose --list marks.txt book.pdf book.epub ''"""
 
 import argparse
 import io
-import re
 import shutil
 import sys
 import tempfile
@@ -19,6 +19,7 @@ from pathlib import Path
 from zipfile import ZIP_STORED, ZipFile
 
 import pymupdf as fitz
+import regex as re  # ty: ignore[import-not-found]
 from lxml import etree  # ty: ignore[missing-module-member]
 from lxml.html.defs import block_tags
 
@@ -136,10 +137,13 @@ def pdf(src_path, dst_path, pattern, new):
                         if any(box.intersects(link) for link in links):
                             raise ValueError(f"Linked text match on page {page.number + 1}")
                         # Only touch the middle of the glyphs to spare adjacent lines.
-                        dx, dy = min(box.width * 0.04, 0.25), box.height * 0.4
-                        box += (dx, dy, -dx, -dy)
+                        left = fitz.Rect(first["bbox"]).width * 0.4
+                        right = fitz.Rect(chars[m.end() - 1][0]["bbox"]).width * 0.4
+                        dy = box.height * 0.4
+                        width = box.width
+                        box += (left, dy, -right, -dy)
                         page.add_redact_annot(box, fill=False, cross_out=False)
-                        edits.append((first["origin"], span, box.width))
+                        edits.append((first["origin"], span, width))
             if not edits:
                 continue
             page.apply_redactions(images=0, graphics=0)
@@ -165,11 +169,13 @@ def patterns(terms, loose):
         raise ValueError("Each search term must contain searchable characters")
     alternatives = [
         (separator + "*").join(map(re.escape, term)) if loose else re.escape(term)
-        for term in sorted(set(terms), key=len, reverse=True)
+        for term in dict.fromkeys(terms)
     ]
     body = "(?:" + "|".join(alternatives) + ")"
     padding = separator + "*" if loose else r"\s*"
-    return re.compile(body, re.I), re.compile(rf"\({padding}{body}{padding}\)|{body}", re.I)
+    return re.compile(body, re.I | re.POSIX), re.compile(
+        rf"\({padding}{body}{padding}\)|{body}", re.I | re.POSIX
+    )
 
 
 def edit_file(target_path, pattern, name_pattern, new):
@@ -241,7 +247,7 @@ def main(argv=None):
     try:
         if args.list:
             lines = args.list.read_text(encoding="utf-8-sig").splitlines()
-            terms = [line.strip() for line in lines if line.strip()]
+            terms = [line for line in lines if line.strip()]
         else:
             if len(args.files) < 2:
                 parser.error("Expected FILE [FILE ...] OLD NEW or --list TXT FILE [FILE ...] NEW")

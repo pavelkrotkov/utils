@@ -94,3 +94,19 @@ def test_watermarks(tmp_path):
         assert not doc[0].get_text().strip()
     with ZipFile(tmp_path / "Novel (1999).epub") as book:
         assert "".join(etree.fromstring(book.read("ch.xhtml")).itertext()).strip() == "Xorg"
+
+    terms.write_text("mark\n(mark) Press\nCopy \nWORKSHOP\n", encoding="utf-8")
+    source = tmp_path / "Second (mark) Press.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((72, 72), "Copyright Copy WORKSHOP, 2024", fontsize=12)
+        for xref in page.get_contents():
+            data = doc.xref_stream(xref)
+            assert b"502c" in data.lower()
+            doc.update_stream(
+                xref, data.replace(b"502c", b"50>180<2c").replace(b"502C", b"50>180<2C")
+            )
+        doc.save(source)
+    assert run("--list", terms, source, "") == 0
+    with fitz.open(tmp_path / "Second.pdf") as doc:
+        assert "".join(doc[0].get_text().split()) == "Copyright,2024"
