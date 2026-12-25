@@ -72,9 +72,18 @@ def queries(title, credits, image, review):
     )
 
 
+def barcode_keys(code):
+    # Old caches contain both UPC and zero-padded EAN/GTIN keys.
+    return dict.fromkeys("barcode:" + code.lstrip("0").zfill(width) for width in (12, 13, 14))
+
+
 def pending_barcodes(rows, codes, cache):
-    keys = (f"barcode:{codes[row[3]]}" for row in rows if row[3] in codes)
-    return dict.fromkeys(key for key in keys if key not in cache)
+    pending = {}
+    for row in rows:
+        code = codes.get(row[3])
+        if code and not any(k in cache or k in pending for k in barcode_keys(code)):
+            pending["barcode:" + code] = None
+    return pending
 
 
 def collect(source, output, barcodes=None):
@@ -113,23 +122,20 @@ def load_cache(output):
         return dict(json.loads(line) for line in stream)
 
 
+def cached_hits(cache, keys):
+    return [h for q in keys for h in cache.get(q, []) if isinstance(h, dict) and h.get("id")]
+
+
 def rank(row, cache, year, covers=None, comparison="combined", barcode=None):
     from tidal_pipeline.gramophone import rank_candidates
 
-    hits = {
-        h["id"]: h
-        for q in queries(*row)
-        for h in cache.get(q, [])
-        if isinstance(h, dict) and h.get("id")
-    }
-    # Verified edition identity takes precedence over a matching cover.
+    pool = cached_hits(cache, queries(*row))
     if barcode:
-        direct = cache.get(f"barcode:{barcode}", [])
-        pool = [*hits.values(), *direct]
-        exact = exact_editions(pool, barcode)
+        direct = cached_hits(cache, barcode_keys(barcode))
+        exact = exact_editions(pool + direct, barcode)
         if exact:
             return rank_candidates(row, exact, year)
-    # An unavailable CD edition can still have a different streaming barcode.
+    hits = {h["id"]: h for h in pool}
     ordered = rank_candidates(row, hits, year)
     if covers is None:
         return ordered

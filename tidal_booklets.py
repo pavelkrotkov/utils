@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# dependencies = ["requests", "beautifulsoup4", "pymupdf"]
+# dependencies = ["requests", "beautifulsoup4", "pymupdf==1.27.2.2"]
 # ///
 """Find booklet candidates for reviewed albums. Output JSON lines for human review.
 
@@ -18,45 +18,11 @@ from pathlib import Path
 
 import requests
 
-from tidal_pipeline.booklet_media import document_warning, nmc_booklets
-from tidal_pipeline.booklet_sources import documents, sources
-from tidal_pipeline.normalize import normalize
-from tidal_pipeline.releases import number_conflict
+from tidal_pipeline.booklet_index import has_booklet, reviewed_source, verified_pdf
+from tidal_pipeline.booklet_media import nmc_booklets
+from tidal_pipeline.booklet_pdf import inspect_pdf
+from tidal_pipeline.booklet_sources import documents, sources, supplied_codes
 from tidal_pipeline.supraphon import single_track_offers
-
-
-def evidence(row, text):
-    words = set(normalize(text).split())
-    title = set(normalize(row["title"]).split())
-    credits = set(normalize(" ".join(row.get("artists", []))).split())
-    common = {"orchestra", "philharmonic", "symphony", "quartet", "choir", "ensemble"}
-    work = {w for w in title if len(w) >= 4} & words
-    names = {w for w in credits - common if len(w) >= 4} & words
-    return {
-        "title_words": sorted(work),
-        "credit_words": sorted(names),
-        "check_number": number_conflict(row["title"], text),
-    }
-
-
-def inspect_pdf(row, url):
-    import pymupdf
-
-    response = requests.get(url, timeout=25)
-    response.raise_for_status()
-    if b"%PDF-" not in response.content[:100]:
-        raise ValueError("Not a PDF")
-    with pymupdf.open(stream=response.content, filetype="pdf") as doc:
-        if len(doc) < 3:
-            return None
-        first = doc[0].get_text()
-        text = " ".join([first, *(page.get_text() for page in doc.pages(1))])
-        return {
-            "url": url,
-            "pages": len(doc),
-            "document_warning": document_warning(first),
-            **evidence(row, text),
-        }
 
 
 def fetch_candidates(row, urls, checked, errors):
@@ -71,8 +37,8 @@ def fetch_candidates(row, urls, checked, errors):
 
 def add_offers(report, key, offers):
     try:
-        if listings := list(offers):
-            report[key] = listings
+        for offer in offers:
+            report.setdefault(key, []).append(offer)
     except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
         report["errors"].append(f"{key}: {exc}")
 
@@ -81,8 +47,8 @@ def candidates(row):
     checked, errors = {}, []
     for source in sources(row):
         try:
-            fetch_candidates(row, documents(source, row), checked, errors)
-        except (requests.RequestException, ValueError, RuntimeError) as exc:
+            fetch_candidates(row, documents(source, row, errors), checked, errors)
+        except (requests.RequestException, ValueError, RuntimeError, KeyError, TypeError) as exc:
             errors.append(f"{source}: {exc}")
     results = [item for item in checked.values() if item]
     results.sort(
@@ -97,50 +63,9 @@ def candidates(row):
     )
     report = {"title": row["title"], "id": row.get("id"), "candidates": results, "errors": errors}
     add_offers(report, "free_checkout", nmc_booklets(row.get("catalog")))
-    add_offers(report, "single_track_purchase", single_track_offers(row.get("barcode")))
+    for code in dict.fromkeys(c.zfill(13) for c in supplied_codes(row)):
+        add_offers(report, "single_track_purchase", single_track_offers(code))
     return report
-
-
-def conflicting_codes(left, right):
-    return bool(left and right and left.zfill(14) != right.zfill(14))
-
-
-def complete_set(ids, entries):
-    if not all(entries) or len(set(ids)) != len(ids):
-        return False
-    if len({item["url"] for item in entries}) != 1:
-        return False
-    return all(set(item.get("parts", ids)) == set(ids) for item in entries)
-
-
-def reviewed_source(row, index):
-    """Reuse a reviewed link only for the same edition, including split releases."""
-    ids = row.get("ids") or [row.get("id")]
-    if ids == [None]:
-        # A reviewed release without a TIDAL ID can still have a booklet.
-        return index.get(row.get("review"))
-
-    ids = list(map(str, ids))
-    entries = [index.get(key) for key in ids]
-    if not complete_set(ids, entries):
-        return None
-    code = row.get("barcode")
-    known = entries[0].get("barcode")
-    if conflicting_codes(code, known):
-        return None
-    return entries[0]
-
-
-def has_booklet(source):
-    if not source:
-        return False
-    return source.get("kind") in {"pdf", "reader", "publisher", "purchase"} or any(
-        source.get(k, {}).get("url") for k in ("booklet_listing", "single_track_listing")
-    )
-
-
-def verified_pdf(source):
-    return source.get("kind") == "pdf" and not source.get("validation")
 
 
 def lookup(row, index, offline, find_pdfs=False):
@@ -192,6 +117,8 @@ def main():
     args = parse_args()
     index = json.loads(args.sources.read_text(encoding="utf-8")) if args.sources else {}
     for line in args.input.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
         row = json.loads(line)
         if args.gaps:
             if not has_booklet(lookup(row, index, True)["source"]):
@@ -204,4 +131,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, OSError, KeyError) as error:
+        raise SystemExit(f"ERROR: {error}") from error

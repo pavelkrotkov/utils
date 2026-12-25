@@ -469,11 +469,21 @@ check digits. These are leads only. Even the right performance may have a
 theatre programme in place of a booklet. A `document_warning` flags possible
 programmes and press releases from first-page text and ranks them last.
 
-The script reports retrieval errors separately and never edits the notes.
+For manual review, the script reports retrieval errors and PDFs exceeding 64 MiB,
+512 pages or two million extracted characters. It never edits the notes.
 
 The optional source index maps TIDAL IDs to objects with `url`, `kind`,
 `label` and an optional `barcode`. A review URL can serve as the key for an
-album without a TIDAL ID. For split releases, supply an `ids` array and map
+album without a TIDAL ID. Use `pdf`, `reader`, `publisher` or `purchase` for
+booklet sources. A `commentary`, `excerpt` or `radio` link alone remains in
+`--gaps`. For example, this recording has both commentary and a paid booklet.
+
+```json
+{"123": {"kind":"commentary","label":"Notes","url":"https://example.org/notes","booklet_listing":{"kind":"purchase","url":"https://example.org/album"}}}
+```
+
+Use `single_track_listing` for an offer with a track purchase.
+For split releases, supply an `ids` array and map
 every part to the same source. Include the complete list of string IDs as
 `parts` on each indexed entry to reject incomplete sets. Offline lookup reuses these decisions.
 For an NMC catalogue number such as `NMCD288`, the script lists available zero-price booklet variants under `free_checkout`. It checks both the album and booklet SKUs and leaves checkout to the listener.

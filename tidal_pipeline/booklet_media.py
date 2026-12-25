@@ -21,6 +21,12 @@ def media_source(catalog):
     return f"https://{MEDIA[match[1]]}/wp-json/wp/v2/media?{params}"
 
 
+def records(value):
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ValueError("Expected a list of publisher records")
+    return value
+
+
 def booklet_urls(source):
     from urllib.parse import parse_qs
 
@@ -31,8 +37,10 @@ def booklet_urls(source):
     prefix = f"https://{parts.netloc}/wp-content/uploads/"
     # A search can include the back cover, sales sheet and multiple unrelated releases.
     pattern = re.compile(rf"(?<![A-Za-z0-9]){number}(?![A-Za-z0-9])", re.I)
-    for item in response.json():
-        url = item.get("source_url", "")
+    for item in records(response.json()):
+        url = item["source_url"]
+        if not isinstance(url, str):
+            raise ValueError("Expected a publisher attachment URL")
         name = url.rsplit("/", 1)[-1]
         if (
             url.startswith(prefix)
@@ -89,14 +97,14 @@ def nmc_booklets(catalog):
     }
     search = requests.get(host + "/search/suggest.json", params=params, timeout=20)
     search.raise_for_status()
-    for product in search.json()["resources"]["results"]["products"]:
+    for product in records(search.json()["resources"]["results"]["products"]):
         handle = product["handle"]
         if not re.fullmatch(r"[a-z0-9-]+", handle):
             continue
         page = f"{host}/products/{handle}"
         result = requests.get(page + ".js", timeout=20)
         result.raise_for_status()
-        for variant in nmc_matches(result.json()["variants"], catalog):
+        for variant in nmc_matches(records(result.json()["variants"]), catalog):
             yield {
                 "url": f"{page}?variant={variant['id']}",
                 "title": product["title"],

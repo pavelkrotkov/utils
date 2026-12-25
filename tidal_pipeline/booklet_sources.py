@@ -1,6 +1,7 @@
 """Discover possible booklet PDFs on public label and distributor sites."""
 
 import re
+from itertools import chain
 from urllib.parse import quote, urljoin
 
 import requests
@@ -8,14 +9,19 @@ import requests
 from tidal_pipeline.booklet_media import booklet_urls, media_source, work_pages
 
 
-def barcodes(row):
+def supplied_codes(row):
     for name in ("barcode", "cd_barcode"):
         code = str(row.get(name) or "")
         if re.fullmatch(r"[0-9]{12,14}", code):
             yield code
-            # UPC-A and EAN-13 sometimes appear padded to 14 digits on TIDAL.
-            for width in (13, 12):
-                yield code.lstrip("0").zfill(width)
+
+
+def barcodes(row):
+    for code in supplied_codes(row):
+        yield code
+        # UPC-A and EAN-13 sometimes appear padded to 14 digits on TIDAL.
+        for width in (13, 12):
+            yield code.lstrip("0").zfill(width)
 
 
 def gtin(stem):
@@ -48,7 +54,8 @@ def sources(row):
     catalog = row.get("catalog", "")
     if media := media_source(catalog):
         yield media
-    for edition in dict.fromkeys([catalog, *nearby_editions(row.get("barcode"))]):
+    nearby = chain.from_iterable(map(nearby_editions, supplied_codes(row)))
+    for edition in dict.fromkeys([catalog, *nearby]):
         if url := naxos_url(edition):
             yield url
     if row.get("artist_query") and row.get("label_slug"):
@@ -74,7 +81,7 @@ def matching_pages(source, row):
     return work_pages(row, pages)
 
 
-def documents(source, row=None):
+def documents(source, row=None, errors=None):
     if "/wp-json/" in source:
         yield from booklet_urls(source)
         return
@@ -82,6 +89,13 @@ def documents(source, row=None):
         yield source
         return
     for page in matching_pages(source, row):
-        for url in links(page, "https://eclassical.textalk.se/shop/"):
+        try:
+            attachments = links(page, "https://eclassical.textalk.se/shop/")
+        except requests.RequestException as exc:
+            if errors is None:
+                raise
+            errors.append(f"{page}: {exc}")
+            continue
+        for url in attachments:
             if url.lower().endswith(".pdf"):
                 yield url

@@ -52,29 +52,35 @@ def work_numbers(text):
     """Read explicit numbered lists without treating a volume or opus as a work."""
     # Op. 70 Nos. 1 and 2 are numbered 5 and 6 in the full trio cycle.
     text = re.sub(r"\bop(?:us)?\.?\s*\d+[a-z]?,?\s+nos?\.?", " ", text, flags=re.I)
+    # Quoted nicknames can interrupt a numbered list (5 "Spring", 9 "Kreutzer").
+    text = re.sub(r"""(?<=\d)\s*["'‘“][^"'\n’”]{1,60}["'’”](?=\s*[,;&])""", "", text)
     groups = re.findall(r"\bnos?\.?\s*(\d+(?:\s*(?:,|&|and|[-–—])\s*\d+)*)", text, re.I)
     numbers = set()
     for group in groups:
         numbers.update(map(int, re.findall(r"\d+", group)))
         for start, end in re.findall(r"(\d+)\s*[-–—]\s*(\d+)", group):
             if 0 < int(end) - int(start) <= 150:
-                numbers.update(range(int(start), int(end)))
+                numbers.update(range(int(start), int(end) + 1))
     return numbers
 
 
+def opus_parts(text):
+    return set(re.findall(r"\bop(?:us)?\.?\s*(\d+)[, ]+\s*no\.?\s*(\d+)", text, re.I))
+
+
 def number_conflict(title, candidate):
-    """Compare like identifiers only. A series volume is not a work number."""
+    """Flag absent work numbers, never comparing a volume with an opus."""
     requested = work_numbers(title)
     offered = work_numbers(candidate)
-    if requested and offered and requested.isdisjoint(offered):
+    if offered and requested - offered:
         return True
-    for prefix in ("vol", "op"):
-        pattern = rf"\b{prefix}\.?\s*(\d+)\b"
+    for pattern in (r"\bvol\.?\s*(\d+)\b", r"\bop(?:us)?\.?\s*(\d+)\b"):
         expected = set(re.findall(pattern, title, re.I))
         actual = set(re.findall(pattern, candidate, re.I))
         if expected and actual and expected.isdisjoint(actual):
             return True
-    return False
+    parts = opus_parts(candidate)
+    return bool(parts and opus_parts(title) - parts)
 
 
 def review_flags(row, hits):

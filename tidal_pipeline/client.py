@@ -82,6 +82,7 @@ class AlbumDetail:
     track_count: int | None = None
     album_type: str = ""
     cover_url: str = ""
+    barcode: str = ""
 
 
 @runtime_checkable
@@ -109,13 +110,7 @@ class CachedSearchBackend:
                 self._details_by_id.setdefault(
                     hit.id,
                     AlbumDetail(
-                        id=hit.id,
-                        title=hit.title,
-                        artists=hit.artists,
-                        release_date=hit.release_date,
-                        copyright=hit.copyright,
-                        album_type=hit.album_type,
-                        cover_url=hit.cover_url,
+                        **asdict(hit),
                         track_count=raw_candidate.get("track_count"),
                     ),
                 )
@@ -577,20 +572,39 @@ class TidalClient(SearchBackend):
 
     def albums_by_barcode(self, code: str) -> list[AlbumHit]:
         """Require the returned edition to match even if the service ignores its filter."""
-        if not (code.isascii() and code.isdigit() and 12 <= len(code) <= 14):
+        if not (code.isascii() and code.isdigit() and code.strip("0") and 12 <= len(code) <= 14):
             raise ValueError("Expected a 12–14 digit barcode")
         params = {"filter[barcodeId]": code, "include": "artists,coverArt"}
         response = self._req("GET", "/albums", params=params)
         response.raise_for_status()
         data = response.json()
-        included = {(x["type"], x["id"]): x for x in data.get("included") or []}
-        hits = (
-            self._album_hit(item, included) for item in data["data"] if item["type"] == "albums"
-        )
-        return [hit for hit in hits if hit.barcode and hit.barcode.zfill(14) == code.zfill(14)]
+        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+            raise ValueError("Expected a TIDAL album list in data")
+        return self._barcode_hits(data, code)
+
+    def _barcode_hits(self, data, code):
+        included = self._included(data)
+        hits = []
+        for item in data["data"]:
+            if not isinstance(item, dict) or item.get("type") != "albums" or not item.get("id"):
+                raise ValueError("Unexpected TIDAL album resource")
+            hit = self._album_hit(item, included)
+            if hit.barcode.zfill(14) == code.zfill(14):
+                hits.append(hit)
+        return hits
+
+    @staticmethod
+    def _included(data):
+        items = data.get("included", [])
+        if not isinstance(items, list):
+            raise ValueError("Expected a TIDAL included list")
+        try:
+            return {(x["type"], x["id"]): x for x in items}
+        except (TypeError, KeyError) as exc:
+            raise ValueError("Unexpected included TIDAL resource") from exc
 
     def _search_hits(self, data, search_node, limit):
-        included = {(x["type"], x["id"]): x for x in data.get("included") or []}
+        included = self._included(data)
         albums = search_node.get("relationships", {}).get("albums", {}).get("data", [])
         return [
             self._album_hit(included[("albums", rel["id"])], included)
@@ -636,7 +650,7 @@ class TidalClient(SearchBackend):
         item = data.get("data")
         if not item or item.get("type") != "albums":
             return None
-        included = {(x["type"], x["id"]): x for x in data.get("included", [])}
+        included = self._included(data)
         hit = self._album_hit(item, included)
         return AlbumDetail(
             **asdict(hit), track_count=item.get("attributes", {}).get("numberOfItems")

@@ -1,12 +1,74 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from tidal_booklets import candidates, evidence, has_booklet, lookup, sources
+from tidal_booklets import candidates, has_booklet, lookup, sources
 from tidal_gramophone import queries, rank, report
+from tidal_pipeline.booklet_pdf import evidence
 from tidal_pipeline.client import AlbumHit, TidalClient
 
 
 class PublisherTests(unittest.TestCase):
+    @patch("tidal_pipeline.booklet_sources.links")
+    def test_release_page_failure(self, links):
+        import requests
+
+        from tidal_pipeline.booklet_sources import documents
+
+        links.side_effect = [["bad", "good"], requests.HTTPError("503"), ["good.pdf"]]
+        errors = []
+        self.assertEqual(
+            list(documents("https://www.eclassical.com/en/search/123", {}, errors)), ["good.pdf"]
+        )
+        self.assertEqual(errors, ["bad: 503"])
+
+    @patch("tidal_pipeline.booklet_media.requests.get")
+    def test_bad_media_response(self, get):
+        get.return_value.json.return_value = {"error": "missing"}
+        result = candidates({"catalog": "PTC5187129", "title": "Music"})
+        self.assertEqual(result["candidates"], [])
+        self.assertIn("publisher records", result["errors"][0])
+
+    @patch("tidal_booklets.documents", return_value=["programme", "wrong", "right"])
+    @patch("tidal_pipeline.booklet_pdf.requests.get")
+    def test_actual_pdf_priority(self, get, documents):
+        from unittest.mock import MagicMock
+
+        import pymupdf
+
+        def response(text):
+            with pymupdf.open() as doc:
+                for _ in range(3):
+                    doc.new_page().insert_text((72, 72), text)
+                resp = MagicMock()
+                resp.__enter__.return_value.iter_content.return_value = [doc.tobytes()]
+                return resp
+
+        get.side_effect = [
+            response("Season 2024-2025 Concerto No. 3"),
+            response("Concerto No. 1"),
+            response("Concerto No. 3"),
+        ]
+        result = candidates({"title": "Concerto No. 3", "catalog": "LIN/CKD792"})
+        self.assertEqual([r["url"] for r in result["candidates"]], ["right", "wrong", "programme"])
+
+    def test_offline_identity(self):
+        source = {"url": "https://example.org/test", "kind": "pdf", "barcode": "123456789012"}
+        row = {"title": "Music", "review": "review", "barcode": "123456789013"}
+        self.assertIsNone(lookup(row, {"review": source}, True)["source"])
+        self.assertFalse(has_booklet(dict(source, url=" ")))
+        with self.assertRaises(ValueError):
+            lookup(dict(row, ids="12"), {}, True)
+        with self.assertRaises(ValueError):
+            lookup(dict(row, ids=["1", "2"]), {"1": dict(source, parts="12"), "2": source}, True)
+
+    def test_cd_only(self):
+        self.assertTrue(
+            any(
+                "ECM/booklet-00028948782291.pdf" in url
+                for url in sources({"cd_barcode": "00028948782307"})
+            )
+        )
+
     def test_programme_and_release_warnings(self):
         from tidal_pipeline.booklet_media import document_warning
 
@@ -73,11 +135,17 @@ class PublisherTests(unittest.TestCase):
 class CoverageTests(unittest.TestCase):
     def test_digital_sources(self):
         for kind in ("purchase", "publisher", "pdf", "reader"):
-            self.assertTrue(has_booklet({"kind": kind}))
+            self.assertTrue(has_booklet({"kind": kind, "url": "https://example.org"}))
         for source in (None, {"kind": "radio"}, {"kind": "excerpt"}, {"kind": "commentary"}):
             self.assertFalse(has_booklet(source))
         self.assertTrue(
-            has_booklet({"kind": "commentary", "booklet_listing": {"url": "https://example.org"}})
+            has_booklet(
+                {
+                    "kind": "commentary",
+                    "url": "https://example.org/essay",
+                    "booklet_listing": {"url": "https://example.org"},
+                }
+            )
         )
 
 
@@ -155,12 +223,13 @@ class ReleaseTests(unittest.TestCase):
     @patch("tidal_booklets.inspect_pdf")
     def test_bad_attachment_does_not_hide_another(self, inspect, documents):
         row = {"title": "Brahms", "artists": ["András Schiff"], "catalog": "ECM/123"}
-        match = dict(url="good", pages=8, **evidence(row, "Brahms Andras Schiff"))
+        words = evidence(row, "Brahms Andras Schiff")
+        match = dict(url="good", pages=8, **words)
         inspect.side_effect = [ValueError("HTML"), match]
         result = candidates(row)
         self.assertEqual(result["candidates"], [match])
         self.assertEqual(len(result["errors"]), 1)
-        self.assertIn("andras", match["credit_words"])
+        self.assertIn("andras", words["credit_words"])
 
     def test_exact_edition_precedes_fuzzy_but_missing_barcode_falls_back(self):
         row = ["Work", "Performer (Label)", "", ""]
@@ -169,6 +238,7 @@ class ReleaseTests(unittest.TestCase):
             "barcode:0123456789012": [{"id": "2", "barcode": "123456789012"}],
         }
         self.assertEqual(rank(row, cache, 2025, barcode="0123456789012")[0]["id"], "2")
+        self.assertEqual(rank(row, cache, 2025, barcode="123456789012")[0]["id"], "2")
         self.assertEqual(rank(row, cache, 2025, barcode="1123456789012")[0]["id"], "1")
 
     @patch.object(TidalClient, "_req")
@@ -179,6 +249,29 @@ class ReleaseTests(unittest.TestCase):
         client = TidalClient("test", "US")
         self.assertEqual(client.albums_by_barcode("123456789013"), [])
         self.assertEqual(client.albums_by_barcode("0123456789012")[0].id, "99")
+
+    @patch.object(TidalClient, "_req")
+    def test_barcode_details_and_malformed_data(self, request):
+        client = TidalClient("test", "US")
+        for data in ({}, {"data": [{}]}, {"data": [], "included": [None]}):
+            request.return_value.json.return_value = data
+            with self.assertRaises(ValueError):
+                client.albums_by_barcode("123456789012")
+        request.return_value.json.return_value = {
+            "data": {"type": "albums", "id": "99", "attributes": {"barcodeId": "123456789012"}}
+        }
+        detail = client.get_album_details("99")
+        assert detail is not None
+        self.assertEqual(detail.barcode, "123456789012")
+
+    def test_legacy_cache_does_not_erase_verified_edition(self):
+        row = ["Work", "Performer (Label)", "", "review"]
+        first, last = queries(*row)[0], queries(*row)[-1]
+        cache = {
+            first: [{"id": "2", "barcode": "123456789012"}],
+            last: [{"id": "2"}, {"id": "1", "title": "Work"}],
+        }
+        self.assertEqual([c["id"] for c in rank(row, cache, 2025, barcode="123456789012")], ["2"])
 
     def test_reviewed_source_checks_the_whole_set(self):
         source = {"url": "https://example.org/book.pdf", "barcode": "123456789012"}
@@ -208,6 +301,12 @@ class ReleaseTests(unittest.TestCase):
         )
         self.assertTrue(number_conflict(target, "Sterndale Bennett: Piano Concertos Nos. 1-3"))
         self.assertFalse(number_conflict(target, "Piano Concertos Nos. 3, 4 and 6"))
+        self.assertTrue(number_conflict(target, "Concertos Nos. 2 & 4"))
+        self.assertFalse(
+            number_conflict("Sonatas Nos 3, 5 & 9", 'Sonatas Nos. 5 "Spring", 9 "Kreutzer" & 3')
+        )
+        self.assertTrue(number_conflict("Op. 51 No. 1", "Op. 51 No. 2"))
+        self.assertFalse(number_conflict("Sonata No. 32", "Sonatas Nos. 28-32"))
         self.assertFalse(number_conflict("Sonata No. 30", "Piano Sonatas Nos 28–32"))
         self.assertFalse(number_conflict("Quartets Nos. 1 & 2", "Volume 3"))
 
