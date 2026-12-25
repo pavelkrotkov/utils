@@ -1,0 +1,132 @@
+"""Exercise TIDAL client behavior without account or network access."""
+
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import requests
+
+from tidal_pipeline.client import TidalClient, get_valid_token
+from tidal_pipeline.transport import TIDAL_API_BASE
+
+
+def response(data=None, status=200, **headers):
+    result = Mock(status_code=status, headers=headers)
+    result.json.return_value = data
+    if status >= 400:
+        result.raise_for_status.side_effect = requests.HTTPError(response=result)
+    return result
+
+
+def track(tid):
+    return {"type": "tracks", "id": tid}
+
+
+class ClientTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TidalClient("token", "US")
+        self.session = self.client.session = Mock()
+
+    @patch("tidal_pipeline.transport.time.sleep")
+    def test_shared_backoff(self, sleep):
+        self.session.request.side_effect = [
+            response(status=429, **{"Retry-After": "3"}),
+            response(status=503),
+            response(status=503),
+        ]
+        self.assertEqual(self.client._req("GET", "/test").status_code, 503)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [3, 2])
+
+    def test_error_policy_and_country(self):
+        self.session.get.return_value = response(status=403)
+        params = {"countryCode": "GB"}
+        with self.assertRaises(requests.HTTPError):
+            self.client._req_v1("/test", params)
+        self.assertEqual(self.session.get.call_args.kwargs["params"]["countryCode"], "US")
+        self.assertEqual(self.client._req_web_v1("/test", params).status_code, 403)
+        self.assertEqual(self.session.get.call_args.kwargs["params"]["countryCode"], "GB")
+        self.session.request.return_value = response(status=404)
+        self.assertIsNone(self.client.get_album_details("missing"))
+
+    def test_cursor_and_duplicate_tracks(self):
+        self.session.request.side_effect = [
+            response(
+                {
+                    "data": [track("1")],
+                    "included": [track("1"), track("2")],
+                    "links": {"meta": {"nextCursor": "a+b"}},
+                }
+            ),
+            response(
+                {
+                    "data": [track("3")],
+                    "links": {"next": TIDAL_API_BASE + "/albums/a/relationships/items"},
+                }
+            ),
+        ]
+        self.assertEqual(self.client.get_album_tracks("a", 3), ["1", "2", "3"])
+        self.assertIn("page[cursor]=a%2Bb", self.session.request.call_args.args[1])
+        self.session.get.assert_not_called()
+
+    def test_v1_uses_raw_offsets(self):
+        self.session.request.return_value = response({"data": [track("3")]})
+        self.session.get.side_effect = [
+            response({"items": [{"id": 1}, {"id": 1}], "totalNumberOfItems": 3}),
+            response({"items": [{"id": 2}]}),
+        ]
+        self.assertEqual(self.client.get_album_tracks("a", 2), ["1", "2"])
+        self.assertEqual(self.session.get.call_args.kwargs["params"]["offset"], "2")
+
+    def test_web_fallback_and_nested_modules(self):
+        self.session.request.return_value = response({"data": [track("1")]})
+        module = {
+            "type": "ALBUM_ITEMS",
+            "pagedList": {
+                "items": [{"type": "track", "item": {"id": 2}}],
+                "dataApiPath": "https://example.org/items?limit=7",
+            },
+        }
+        self.session.get.side_effect = [
+            response(status=404),
+            response({"rows": [{"modules": [module, module]}]}),
+            response({"items": [{"id": 3}, {"type": "video", "id": 4}]}),
+        ]
+        self.assertEqual(self.client.get_album_tracks("a", 2), ["2", "3"])
+        self.assertEqual(self.session.get.call_args.args[0], "https://tidal.com/v1/items")
+        self.assertEqual(self.session.get.call_args.kwargs["params"]["limit"], "7")
+
+    def test_playlist_preserves_repeats(self):
+        self.session.request.side_effect = [
+            response({"data": [track("1"), track("2")], "links": {"next": "?page=2"}}),
+            response({"data": [track("1")]}),
+            response(
+                {
+                    "data": [
+                        {"id": "1", "relationships": {"albums": {"data": {"id": "a"}}}},
+                        {"id": "2", "relationships": {"albums": {"data": [{"id": "b"}]}}},
+                    ]
+                }
+            ),
+        ]
+        self.assertEqual(
+            self.client.get_playlist_track_album_ids("x"), (["1", "2", "1"], ["a", "b", "a"])
+        )
+        self.assertEqual(self.session.request.call_args.kwargs["params"]["filter[id]"], ["1", "2"])
+
+    def test_write_batches(self):
+        self.session.request.return_value = response(status=204)
+        self.client.add_tracks_to_playlist("p", ["t"] * 21)
+        self.assertEqual(
+            [len(c.kwargs["json"]["data"]) for c in self.session.request.call_args_list], [20, 1]
+        )
+        self.client.add_albums_to_collection("c", ["a", "a"])
+        self.assertEqual(len(self.session.request.call_args.kwargs["json"]["data"]), 1)
+
+    @patch("tidal_pipeline.auth.save_tokens")
+    @patch("tidal_pipeline.auth.load_tokens", return_value={"refresh_token": "original"})
+    @patch("tidal_pipeline.auth.requests.post")
+    def test_refresh_preserves_refresh_token(self, post, load, save):
+        post.return_value = response({"access_token": "new", "expires_in": 3600})
+        self.assertEqual(get_valid_token(Path("unused")), "new")
+        self.assertEqual(save.call_args.args[0]["refresh_token"], "original")
+        self.assertEqual(post.call_args.kwargs["data"]["grant_type"], "refresh_token")
