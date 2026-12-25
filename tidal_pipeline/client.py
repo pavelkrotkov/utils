@@ -56,11 +56,13 @@ class AlbumHit:
     copyright: str
     cover_url: str = ""
     album_type: str = ""
+    barcode: str = ""
 
     @classmethod
     def from_dict(cls, candidate: dict) -> AlbumHit:
         return cls(
             id=parse_string(candidate.get("id")),
+            barcode=parse_string(candidate.get("barcode")),
             cover_url=parse_string(candidate.get("cover_url")),
             album_type=parse_string(candidate.get("album_type")),
             title=parse_string(candidate.get("title")),
@@ -573,6 +575,20 @@ class TidalClient(SearchBackend):
             raise ValueError("Unexpected TIDAL search response")
         return self._search_hits(data, search_node, limit)
 
+    def albums_by_barcode(self, code: str) -> list[AlbumHit]:
+        """Require the returned edition to match even if the service ignores its filter."""
+        if not (code.isascii() and code.isdigit() and 12 <= len(code) <= 14):
+            raise ValueError("Expected a 12–14 digit barcode")
+        params = {"filter[barcodeId]": code, "include": "artists,coverArt"}
+        response = self._req("GET", "/albums", params=params)
+        response.raise_for_status()
+        data = response.json()
+        included = {(x["type"], x["id"]): x for x in data.get("included") or []}
+        hits = (
+            self._album_hit(item, included) for item in data["data"] if item["type"] == "albums"
+        )
+        return [hit for hit in hits if hit.barcode and hit.barcode.zfill(14) == code.zfill(14)]
+
     def _search_hits(self, data, search_node, limit):
         included = {(x["type"], x["id"]): x for x in data.get("included") or []}
         albums = search_node.get("relationships", {}).get("albums", {}).get("data", [])
@@ -602,6 +618,7 @@ class TidalClient(SearchBackend):
         ]
         return AlbumHit(
             id=item["id"],
+            barcode=parse_string(attr.get("barcodeId")),
             title=parse_string(attr.get("title")),
             artists=list(filter(None, artists)),
             album_type=parse_string(attr.get("albumType")),

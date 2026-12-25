@@ -1,0 +1,120 @@
+"""Edition identity and manual review signals for classical recordings."""
+
+import json
+import re
+from difflib import get_close_matches
+
+from tidal_pipeline.normalize import normalize
+
+
+def exact_editions(pool, barcode):
+    # Leading zeros vary between the UPC, EAN and GTIN-14 representations.
+    return {
+        h["id"]: h
+        for h in pool
+        if isinstance(h, dict)
+        and h.get("id")
+        and isinstance(h.get("barcode"), str)
+        and h["barcode"]
+        and h["barcode"].zfill(14) == barcode.zfill(14)
+    }
+
+
+def distinct_titles(parts):
+    return len({normalize(h["title"]) for h in parts}) > 1
+
+
+def related_eps(row, hits):
+    """Surface possible split releases without assuming the set is complete."""
+    if not hits:
+        return []
+    first = hits[0]
+    stem = normalize(row[0])
+    if not first.get("artists") or len(stem.split()) < 3:
+        return []
+
+    def same_series(hit):
+        return (
+            hit.get("album_type") == "EP"
+            and hit.get("artists") == first["artists"]
+            and hit.get("copyright") == first.get("copyright")
+            and normalize(hit.get("title", "")).startswith(stem + " ")
+        )
+
+    # Multiple reissues of the same EP do not establish a split release.
+    parts = [hit for hit in hits if same_series(hit)]
+    if first not in parts or not distinct_titles(parts):
+        return []
+    return parts
+
+
+def work_numbers(text):
+    """Read explicit numbered lists without treating a volume or opus as a work."""
+    # Op. 70 Nos. 1 and 2 are numbered 5 and 6 in the full trio cycle.
+    text = re.sub(r"\bop(?:us)?\.?\s*\d+[a-z]?,?\s+nos?\.?", " ", text, flags=re.I)
+    groups = re.findall(r"\bnos?\.?\s*(\d+(?:\s*(?:,|&|and|[-–—])\s*\d+)*)", text, re.I)
+    numbers = set()
+    for group in groups:
+        numbers.update(map(int, re.findall(r"\d+", group)))
+        for start, end in re.findall(r"(\d+)\s*[-–—]\s*(\d+)", group):
+            if 0 < int(end) - int(start) <= 150:
+                numbers.update(range(int(start), int(end)))
+    return numbers
+
+
+def number_conflict(title, candidate):
+    """Compare like identifiers only. A series volume is not a work number."""
+    requested = work_numbers(title)
+    offered = work_numbers(candidate)
+    if requested and offered and requested.isdisjoint(offered):
+        return True
+    for prefix in ("vol", "op"):
+        pattern = rf"\b{prefix}\.?\s*(\d+)\b"
+        expected = set(re.findall(pattern, title, re.I))
+        actual = set(re.findall(pattern, candidate, re.I))
+        if expected and actual and expected.isdisjoint(actual):
+            return True
+    return False
+
+
+def review_flags(row, hits):
+    """Keep uncertain suggestions visible without presenting them as confirmed."""
+    if not hits:
+        return ["no_candidates"]
+    candidate = hits[0].get("title") or ""
+    if number_conflict(row[0], candidate):
+        return ["check_number"]
+    # A performer match alone can promote an unrelated anthology.
+    return work_flags(row[0], candidate)
+
+
+def work_flags(requested, candidate):
+    title = set(normalize(requested).split())
+    generic = {"no", "nos", "the", "of", "and", "for", "in", "piano", "concertos", "concerto"}
+    anchors = {word for word in title - generic if len(word) > 2}
+    actual = set(normalize(candidate).split())
+    # Allow common transliterations such as Rachmaninov and Rachmaninoff.
+    if anchors and not any(get_close_matches(w, actual, n=1, cutoff=0.84) for w in anchors):
+        return ["check_work"]
+    return []
+
+
+def report(index, row, hits):
+    result = dict(index=index, title=row[0], review=row[3], candidates=hits[:5])
+    result["review_flags"] = review_flags(row, hits)
+    parts = related_eps(row, hits)
+    if parts:
+        result["possible_split_release"] = parts
+        result["review_flags"].append("check_completeness")
+    return result
+
+
+def load_barcodes(path):
+    if not path:
+        return {}
+    codes = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(codes, dict) or not all(
+        isinstance(v, str) and re.fullmatch("[0-9]{12,14}", v) for v in codes.values()
+    ):
+        raise ValueError("Expected review URLs mapped to 12–14 digit barcode strings")
+    return codes

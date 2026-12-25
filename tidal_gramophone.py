@@ -22,6 +22,7 @@ import requests
 
 from tidal_pipeline.client import TidalClient
 from tidal_pipeline.normalize import normalize
+from tidal_pipeline.releases import exact_editions, load_barcodes, report
 
 
 def extra_queries(title, artist):
@@ -71,7 +72,12 @@ def queries(title, credits, image, review):
     )
 
 
-def collect(source, output):
+def pending_barcodes(rows, codes, cache):
+    keys = (f"barcode:{codes[row[3]]}" for row in rows if row[3] in codes)
+    return dict.fromkeys(key for key in keys if key not in cache)
+
+
+def collect(source, output, barcodes=None):
     response = requests.post(
         "https://auth.tidal.com/v1/oauth2/token",
         auth=(os.environ["TIDAL_CLIENT_ID"], os.environ["TIDAL_CLIENT_SECRET"]),
@@ -83,11 +89,15 @@ def collect(source, output):
     cache = load_cache(output) if output.exists() else {}
     pending = dict.fromkeys(q for row in source for q in queries(*row) if q not in cache)
 
+    pending.update(pending_barcodes(source, barcodes or {}, cache))
+
     def search(q):
         client = TidalClient(token, "US")
         for attempt in range(5):
             try:
-                return [asdict(h) for h in client.search_albums(q, 20)]
+                lookup = client.albums_by_barcode if q.startswith("barcode:") else None
+                hits = lookup(q[8:]) if lookup else client.search_albums(q, 20)
+                return [asdict(h) for h in hits]
             except requests.HTTPError as exc:
                 if exc.response is None or exc.response.status_code != 429 or attempt == 4:
                     raise
@@ -103,7 +113,7 @@ def load_cache(output):
         return dict(json.loads(line) for line in stream)
 
 
-def rank(row, cache, year, covers=None, comparison="combined"):
+def rank(row, cache, year, covers=None, comparison="combined", barcode=None):
     from tidal_pipeline.gramophone import rank_candidates
 
     hits = {
@@ -112,6 +122,14 @@ def rank(row, cache, year, covers=None, comparison="combined"):
         for h in cache.get(q, [])
         if isinstance(h, dict) and h.get("id")
     }
+    # Verified edition identity takes precedence over a matching cover.
+    if barcode:
+        direct = cache.get(f"barcode:{barcode}", [])
+        pool = [*hits.values(), *direct]
+        exact = exact_editions(pool, barcode)
+        if exact:
+            return rank_candidates(row, exact, year)
+    # An unavailable CD edition can still have a different streaming barcode.
     ordered = rank_candidates(row, hits, year)
     if covers is None:
         return ordered
@@ -120,7 +138,7 @@ def rank(row, cache, year, covers=None, comparison="combined"):
     return rerank(row[2], ordered, covers, comparison, row[0])
 
 
-def main():
+def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("cache", type=Path)
@@ -143,20 +161,34 @@ def main():
         default="combined",
         help="Local artwork comparison method",
     )
+    parser.add_argument(
+        "--barcodes", type=Path, help="JSON mapping of review URLs to verified barcode strings"
+    )
     args = parser.parse_args()
     if args.covers is not None and not args.covers.is_dir():
         parser.error("--covers must be an existing directory")
+    return args
+
+
+def main():
+    args = parse_args()
     rows = json.loads(args.source.read_text(encoding="utf-8"))
+    codes = load_barcodes(args.barcodes)
     if not args.offline:
-        collect(rows, args.cache)
+        collect(rows, args.cache, codes)
     cache = load_cache(args.cache)
+    # Replaying cached queries keeps the same review path as live retrieval.
     for extra in args.extra:
         cache.update(load_cache(extra))
     if args.details:
         apply_metadata(cache, load_cache(args.details))
     for i, row in enumerate(rows, 1):
-        hits = rank(row, cache, args.year, args.covers, args.comparison)
-        print(json.dumps(dict(index=i, title=row[0], candidates=hits[:5]), ensure_ascii=False))
+        code = codes.get(row[3])
+        hits = rank(row, cache, args.year, args.covers, args.comparison, code)
+        result = report(i, row, hits)
+        if code and not exact_editions(hits, code):
+            result["review_flags"].append("barcode_unconfirmed")
+        print(json.dumps(result, ensure_ascii=False))
 
 
 def apply_metadata(cache, details):
