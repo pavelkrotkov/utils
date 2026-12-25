@@ -7,15 +7,20 @@ from difflib import get_close_matches
 from tidal_pipeline.normalize import normalize
 
 
+def valid_barcode(code):
+    return isinstance(code, str) and bool(re.fullmatch("[0-9]{12,14}", code) and code.strip("0"))
+
+
 def exact_editions(pool, barcode):
+    if not valid_barcode(barcode):
+        return {}
     # Leading zeros vary between the UPC, EAN and GTIN-14 representations.
     return {
         h["id"]: h
         for h in pool
         if isinstance(h, dict)
         and h.get("id")
-        and isinstance(h.get("barcode"), str)
-        and h["barcode"]
+        and valid_barcode(h.get("barcode"))
         and h["barcode"].zfill(14) == barcode.zfill(14)
     }
 
@@ -119,8 +124,6 @@ def load_barcodes(path):
     if not path:
         return {}
     codes = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(codes, dict) or not all(
-        isinstance(v, str) and re.fullmatch("[0-9]{12,14}", v) for v in codes.values()
-    ):
+    if not isinstance(codes, dict) or not all(valid_barcode(v) for v in codes.values()):
         raise ValueError("Expected review URLs mapped to 12–14 digit barcode strings")
     return codes

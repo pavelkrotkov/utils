@@ -95,6 +95,41 @@ class PublisherTests(unittest.TestCase):
         get.side_effect = [Mock(content=search), Mock(content=original.replace("4368-2", "4374-0"))]
         self.assertEqual(len(list(single_track_offers("0099925437404"))), 1)
 
+    @patch("tidal_pipeline.booklet_media.requests.get")
+    def test_nmc_recovers_after_bad_product(self, get):
+        import requests
+
+        product = {"handle": "test", "title": "Album"}
+        variants = [
+            {"sku": "NMCD288"},
+            dict(id=1, sku="NMCD288_PDF", title="PDF booklet", price=0, available=True),
+        ]
+        search = Mock()
+        search.json.return_value = {
+            "resources": {"results": {"products": [{"handle": "unavailable"}, product]}}
+        }
+        good = Mock()
+        good.json.return_value = {"variants": variants}
+        get.side_effect = [search, requests.HTTPError("503"), good]
+        result = candidates({"title": "Album", "catalog": "NMCD288"})
+        self.assertEqual(len(result["free_checkout"]), 1)
+        self.assertIn("503", result["errors"][0])
+
+    def test_zero_barcode(self):
+        from tidal_pipeline.releases import exact_editions, load_barcodes
+
+        self.assertEqual(exact_editions([{"id": "2", "barcode": "0"}], "000000000000"), {})
+        with self.assertRaises(ValueError):
+            load_barcodes(Mock(read_text=Mock(return_value='{"review":"000000000000"}')))
+
+    @patch("tidal_booklets.sources", return_value=[])
+    @patch("tidal_booklets.single_track_offers", return_value=[])
+    def test_single_supraphon_search(self, offers, _sources):
+        candidates(
+            {"title": "Quartets", "barcode": "00099925436827", "cd_barcode": "0099925436827"}
+        )
+        offers.assert_called_once_with("0099925436827", [])
+
     def test_duplicate_pdf_sku(self):
         from tidal_pipeline.booklet_media import nmc_matches
 

@@ -1,6 +1,7 @@
 """Public PDF attachments from publishers and performers, matched by catalogue number."""
 
 import re
+from contextlib import contextmanager
 from urllib.parse import urlencode, urlsplit
 
 import requests
@@ -10,6 +11,17 @@ MEDIA = {
     "PTC": "www.pentatonemusic.com",
     "PROSP": "www.solomonsknot.co.uk",
 }
+
+
+@contextmanager
+def source_errors(source, errors):
+    """Keep independent results when one catalogue page fails."""
+    try:
+        yield
+    except (requests.RequestException, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        if errors is None:
+            raise
+        errors.append(f"{source}: {exc}")
 
 
 def media_source(catalog):
@@ -85,7 +97,7 @@ def nmc_matches(variants, catalog):
         yield from (v for v in variants if nmc_variant(v, catalog))
 
 
-def nmc_booklets(catalog):
+def nmc_booklets(catalog, errors=None):
     """List zero-price checkout links separately from direct PDFs."""
     if not re.fullmatch(r"NMCD[0-9]+", catalog or ""):
         return
@@ -98,18 +110,19 @@ def nmc_booklets(catalog):
     search = requests.get(host + "/search/suggest.json", params=params, timeout=20)
     search.raise_for_status()
     for product in records(search.json()["resources"]["results"]["products"]):
-        handle = product["handle"]
-        if not re.fullmatch(r"[a-z0-9-]+", handle):
-            continue
-        page = f"{host}/products/{handle}"
-        result = requests.get(page + ".js", timeout=20)
-        result.raise_for_status()
-        for variant in nmc_matches(records(result.json()["variants"]), catalog):
-            yield {
-                "url": f"{page}?variant={variant['id']}",
-                "title": product["title"],
-                "catalog": catalog,
-            }
+        with source_errors(catalog, errors):
+            handle = product["handle"]
+            if not re.fullmatch(r"[a-z0-9-]+", handle):
+                continue
+            page = f"{host}/products/{handle}"
+            result = requests.get(page + ".js", timeout=20)
+            result.raise_for_status()
+            for variant in nmc_matches(records(result.json()["variants"]), catalog):
+                yield {
+                    "url": f"{page}?variant={variant['id']}",
+                    "title": product["title"],
+                    "catalog": catalog,
+                }
 
 
 def document_warning(first_page):

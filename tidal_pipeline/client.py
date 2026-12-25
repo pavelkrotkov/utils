@@ -20,6 +20,7 @@ from typing import Protocol, runtime_checkable
 
 import requests
 
+from tidal_pipeline.releases import valid_barcode
 from tidal_pipeline.serde import parse_list, parse_string
 
 TIDAL_AUTH_URL = "https://login.tidal.com/authorize"
@@ -572,7 +573,7 @@ class TidalClient(SearchBackend):
 
     def albums_by_barcode(self, code: str) -> list[AlbumHit]:
         """Require the returned edition to match even if the service ignores its filter."""
-        if not (code.isascii() and code.isdigit() and code.strip("0") and 12 <= len(code) <= 14):
+        if not valid_barcode(code):
             raise ValueError("Expected a 12–14 digit barcode")
         params = {"filter[barcodeId]": code, "include": "artists,coverArt"}
         response = self._req("GET", "/albums", params=params)
@@ -589,7 +590,7 @@ class TidalClient(SearchBackend):
             if not isinstance(item, dict) or item.get("type") != "albums" or not item.get("id"):
                 raise ValueError("Unexpected TIDAL album resource")
             hit = self._album_hit(item, included)
-            if hit.barcode.zfill(14) == code.zfill(14):
+            if valid_barcode(hit.barcode) and hit.barcode.zfill(14) == code.zfill(14):
                 hits.append(hit)
         return hits
 

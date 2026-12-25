@@ -4,6 +4,8 @@ import re
 
 import requests
 
+from tidal_pipeline.booklet_media import source_errors
+
 ROOT = "https://www.supraphonline.cz"
 
 
@@ -23,7 +25,7 @@ def original_booklet(text, number):
     )
 
 
-def single_track_offers(barcode):
+def single_track_offers(barcode, errors=None):
     match = re.fullmatch(r"0099925([0-9]{4})[02][0-9]", str(barcode or "").zfill(13))
     if not match:
         return
@@ -33,10 +35,11 @@ def single_track_offers(barcode):
         a["href"].split("?")[0] for a in search.select('.albumlist a[href^="/album/"]')
     )
     for path in list(paths)[:4]:
-        album = page(path)
-        if original_booklet(album.get_text(" ", strip=True), number):
-            yield {
-                "url": ROOT + path,
-                "title": album.title.get_text(strip=True),
-                "catalog": "SU " + number,
-            }
+        with source_errors(path, errors):
+            album = page(path)
+            if original_booklet(album.get_text(" ", strip=True), number):
+                yield {
+                    "url": ROOT + path,
+                    "title": album.title.get_text(strip=True),
+                    "catalog": "SU " + number,
+                }

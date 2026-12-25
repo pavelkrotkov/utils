@@ -16,10 +16,8 @@ import argparse
 import json
 from pathlib import Path
 
-import requests
-
 from tidal_pipeline.booklet_index import has_booklet, reviewed_source, verified_pdf
-from tidal_pipeline.booklet_media import nmc_booklets
+from tidal_pipeline.booklet_media import nmc_booklets, source_errors
 from tidal_pipeline.booklet_pdf import inspect_pdf
 from tidal_pipeline.booklet_sources import documents, sources, supplied_codes
 from tidal_pipeline.supraphon import single_track_offers
@@ -29,27 +27,21 @@ def fetch_candidates(row, urls, checked, errors):
     for url in urls:
         if url in checked:
             continue
-        try:
+        with source_errors(url, errors):
             checked[url] = inspect_pdf(row, url)
-        except (requests.RequestException, ValueError, RuntimeError) as exc:
-            errors.append(f"{url}: {exc}")
 
 
 def add_offers(report, key, offers):
-    try:
+    with source_errors(key, report["errors"]):
         for offer in offers:
             report.setdefault(key, []).append(offer)
-    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
-        report["errors"].append(f"{key}: {exc}")
 
 
 def candidates(row):
     checked, errors = {}, []
     for source in sources(row):
-        try:
+        with source_errors(source, errors):
             fetch_candidates(row, documents(source, row, errors), checked, errors)
-        except (requests.RequestException, ValueError, RuntimeError, KeyError, TypeError) as exc:
-            errors.append(f"{source}: {exc}")
     results = [item for item in checked.values() if item]
     results.sort(
         key=lambda x: (
@@ -62,9 +54,9 @@ def candidates(row):
         reverse=True,
     )
     report = {"title": row["title"], "id": row.get("id"), "candidates": results, "errors": errors}
-    add_offers(report, "free_checkout", nmc_booklets(row.get("catalog")))
-    for code in dict.fromkeys(c.zfill(13) for c in supplied_codes(row)):
-        add_offers(report, "single_track_purchase", single_track_offers(code))
+    add_offers(report, "free_checkout", nmc_booklets(row.get("catalog"), errors))
+    for code in dict.fromkeys(c.lstrip("0").zfill(13) for c in supplied_codes(row)):
+        add_offers(report, "single_track_purchase", single_track_offers(code, errors))
     return report
 
 

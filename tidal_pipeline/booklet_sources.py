@@ -6,13 +6,14 @@ from urllib.parse import quote, urljoin
 
 import requests
 
-from tidal_pipeline.booklet_media import booklet_urls, media_source, work_pages
+from tidal_pipeline.booklet_media import booklet_urls, media_source, source_errors, work_pages
+from tidal_pipeline.releases import valid_barcode
 
 
 def supplied_codes(row):
     for name in ("barcode", "cd_barcode"):
         code = str(row.get(name) or "")
-        if re.fullmatch(r"[0-9]{12,14}", code):
+        if valid_barcode(code):
             yield code
 
 
@@ -89,13 +90,7 @@ def documents(source, row=None, errors=None):
         yield source
         return
     for page in matching_pages(source, row):
-        try:
-            attachments = links(page, "https://eclassical.textalk.se/shop/")
-        except requests.RequestException as exc:
-            if errors is None:
-                raise
-            errors.append(f"{page}: {exc}")
-            continue
-        for url in attachments:
-            if url.lower().endswith(".pdf"):
-                yield url
+        with source_errors(page, errors):
+            for url in links(page, "https://eclassical.textalk.se/shop/"):
+                if url.lower().endswith(".pdf"):
+                    yield url
