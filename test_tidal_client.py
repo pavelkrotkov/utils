@@ -1,12 +1,13 @@
 """Exercise TIDAL client behavior without account or network access."""
 
 import unittest
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import requests
 
-from tidal_pipeline.client import TidalClient, get_valid_token
+from tidal_pipeline.client import OAuthHandler, TidalClient, get_valid_token
 from tidal_pipeline.transport import TIDAL_API_BASE
 
 
@@ -122,6 +123,90 @@ class ClientTests(unittest.TestCase):
         self.client.add_albums_to_collection("c", ["a", "a"])
         self.assertEqual(len(self.session.request.call_args.kwargs["json"]["data"]), 1)
 
+    @patch("tidal_pipeline.auth.HTTPServer")
+    def test_callback_errors_send_complete_headers(self, server):
+        handler = OAuthHandler()
+        for query in ["?code=code&state=bad", "?state=bad"]:
+            with self.assertRaises(RuntimeError):
+                handler.wait_for_callback()
+            callback = server.call_args.args[1]
+            request = Mock()
+            request.makefile.return_value = BytesIO(
+                f"GET /callback{query} HTTP/1.0\r\n\r\n".encode()
+            )
+            callback(request, ("127.0.0.1", 80), server)
+            wire = b"".join(call.args[0] for call in request.sendall.call_args_list)
+            self.assertTrue(wire.startswith(b"HTTP/1.0 400"))
+            self.assertIn(b"\r\n\r\n", wire)
+
+    def test_collection_uses_response_id(self):
+        self.session.request.side_effect = [
+            response({"data": {"id": "user"}}),
+            response({"data": {"id": "collection"}}),
+        ]
+        self.assertEqual(self.client.get_user_collection_id(), "collection")
+
+    def test_ambiguous_creation_is_never_replayed(self):
+        for result, error in [
+            (requests.Timeout(), requests.Timeout),
+            (response(status=503), requests.HTTPError),
+            (response({}, 201), RuntimeError),
+        ]:
+            with self.subTest(error=error):
+                self.session.request.reset_mock()
+                self.session.request.side_effect = [result]
+                with self.assertRaises(error):
+                    self.client.create_playlist("name", "", False)
+                self.session.request.assert_called_once()
+
+    def test_create_unsupported_route(self):
+        self.session.request.side_effect = [
+            response(status=405),
+            response(status=201, Location="/playlists/42/?x=1"),
+        ]
+        self.assertEqual(self.client.create_playlist("name", "", False), "42")
+
+    def test_failed_write_stops_batches(self):
+        self.session.request.return_value = response(status=503)
+        with self.assertRaises(requests.HTTPError):
+            self.client.add_tracks_to_playlist("p", ["t"] * 21)
+        self.session.request.assert_called_once()
+
+    def test_relative_api_link(self):
+        self.session.request.side_effect = [
+            response({"links": {"next": "/v2/my/playlists?page=2"}}),
+            response({"data": [{"id": "p"}]}),
+        ]
+        self.assertEqual(self.client.list_playlists(), [{"id": "p"}])
+        self.assertEqual(
+            self.session.request.call_args.args[1], TIDAL_API_BASE + "/my/playlists?page=2"
+        )
+
+    def test_repeated_v1_page_allows_web_fallback(self):
+        self.session.request.return_value = response({})
+        page = response({"items": [{"id": 1}]})
+        self.session.get.side_effect = [page, page, response({"items": [{"id": 1}, {"id": 2}]})]
+        self.assertEqual(self.client.get_album_tracks("a", 2), ["1", "2"])
+
+    @patch("tidal_pipeline.transport.time.time", return_value=0)
+    @patch("tidal_pipeline.transport.time.sleep")
+    def test_retry_http_date(self, sleep, now):
+        self.session.request.side_effect = [
+            response(status=429, **{"Retry-After": "Thu, 01 Jan 1970 00:00:03 GMT"}),
+            response(),
+        ]
+        self.client._req("GET", "/test")
+        sleep.assert_called_once_with(3)
+
+    @patch("tidal_pipeline.auth.TIDAL_CLIENT_ID", None)
+    @patch("tidal_pipeline.auth.load_tokens", return_value={"refresh_token": "old"})
+    @patch("tidal_pipeline.auth.requests.post")
+    def test_missing_client_id(self, post, load):
+        with self.assertRaisesRegex(RuntimeError, "TIDAL_CLIENT_ID"):
+            get_valid_token(Path("unused"))
+        post.assert_not_called()
+
+    @patch("tidal_pipeline.auth.TIDAL_CLIENT_ID", "client")
     @patch("tidal_pipeline.auth.save_tokens")
     @patch("tidal_pipeline.auth.load_tokens", return_value={"refresh_token": "original"})
     @patch("tidal_pipeline.auth.requests.post")

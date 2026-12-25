@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from tidal_pipeline import catalog, tracks
 from tidal_pipeline.auth import (
+    REQUEST_TIMEOUT_SECONDS,
+    TIDAL_AUTH_URL,
+    TIDAL_CLIENT_ID,
+    TIDAL_CLIENT_SECRET,
     TIDAL_COUNTRY_CODE,
+    TIDAL_REDIRECT_URI,
+    TIDAL_SCOPES,
+    TIDAL_TOKEN_URL,
     TOKEN_FILE_DIR,
     TOKEN_FILE_NAME,
     OAuthHandler,
@@ -19,10 +27,36 @@ from tidal_pipeline.auth import (
 from tidal_pipeline.catalog import _thumbnail
 from tidal_pipeline.releases import valid_barcode
 from tidal_pipeline.search_backend import AlbumDetail, AlbumHit, CachedSearchBackend, SearchBackend
-from tidal_pipeline.transport import TidalTransport
+from tidal_pipeline.transport import (
+    TIDAL_API_BASE,
+    TIDAL_API_V1_BASE,
+    TIDAL_WEB_COOKIES,
+    TIDAL_WEB_DEVICE_TYPE,
+    TIDAL_WEB_LOCALE,
+    TIDAL_WEB_TOKEN,
+    TIDAL_WEB_USER_AGENT,
+    TIDAL_WEB_V1_BASE,
+    TidalTransport,
+)
 
+# Keep the original import surface for scripts that configure the CLI via client.
 __all__ = [
+    "REQUEST_TIMEOUT_SECONDS",
+    "TIDAL_API_BASE",
+    "TIDAL_API_V1_BASE",
+    "TIDAL_AUTH_URL",
+    "TIDAL_CLIENT_ID",
+    "TIDAL_CLIENT_SECRET",
     "TIDAL_COUNTRY_CODE",
+    "TIDAL_REDIRECT_URI",
+    "TIDAL_SCOPES",
+    "TIDAL_TOKEN_URL",
+    "TIDAL_WEB_COOKIES",
+    "TIDAL_WEB_DEVICE_TYPE",
+    "TIDAL_WEB_LOCALE",
+    "TIDAL_WEB_TOKEN",
+    "TIDAL_WEB_USER_AGENT",
+    "TIDAL_WEB_V1_BASE",
     "TOKEN_FILE_DIR",
     "TOKEN_FILE_NAME",
     "AlbumDetail",
@@ -54,6 +88,7 @@ class TidalClient(TidalTransport, SearchBackend):
             raise ValueError("Expected a TIDAL search results list in data")
         if not results:
             return []
+        # Search wraps album relationships in a single searchResults resource.
         search_node = results[0]
         if not isinstance(search_node, dict) or search_node.get("type") != "searchResults":
             raise ValueError("Unexpected TIDAL search response")
@@ -84,26 +119,19 @@ class TidalClient(TidalTransport, SearchBackend):
 
     def get_current_user_id(self) -> str | None:
         resp = self._req("GET", "/users/me")
-        if resp.status_code != 200:
-            return None
-        data = resp.json()
-        item = data.get("data") if isinstance(data, dict) else None
-        if isinstance(item, dict):
-            user_id = item.get("id")
-            if user_id:
-                return str(user_id)
-        return None
+        return resource_id(resp) if resp.status_code == 200 else None
 
     def get_user_collection_id(self) -> str:
         user_id = self.get_current_user_id()
         if not user_id:
             raise RuntimeError("Failed to resolve current user id.")
         resp = self._req("GET", f"/userCollections/{user_id}")
-        if resp.status_code != 200:
-            raise RuntimeError(
-                f"Failed to resolve user collection id: {resp.status_code} {resp.text}"
-            )
-        return user_id
+        resp.raise_for_status()
+        # The lookup is keyed by user, but writes target the returned collection.
+        collection_id = resource_id(resp)
+        if not collection_id:
+            raise RuntimeError("Failed to resolve user collection id.")
+        return collection_id
 
     def add_albums_to_collection(self, collection_id: str, album_ids: list[str]) -> None:
         chunk_size = 50
@@ -128,11 +156,16 @@ class TidalClient(TidalTransport, SearchBackend):
                 )
 
     def add_tracks_to_playlist(self, playlist_id: str, track_ids: list[str]) -> None:
+        # The playlist endpoint accepts smaller batches than collections.
+        # Stop on the first failure to avoid gaps in playlist order.
         chunk_size = 20
         for i in range(0, len(track_ids), chunk_size):
             chunk = track_ids[i : i + chunk_size]
             body = {"data": [{"type": "tracks", "id": tid} for tid in chunk]}
-            self._req("POST", f"/playlists/{playlist_id}/relationships/items", json_data=body)
+            resp = self._req(
+                "POST", f"/playlists/{playlist_id}/relationships/items", json_data=body
+            )
+            resp.raise_for_status()
 
     def create_playlist(self, name: str, description: str, is_public: bool) -> str:
         body = {
@@ -142,20 +175,19 @@ class TidalClient(TidalTransport, SearchBackend):
             }
         }
 
-        # The create endpoint varies between TIDAL API versions.
-        for path in ["/my/playlists", "/playlists"]:
-            try:
-                resp = self._req("POST", path, json_data=body)
-                if resp.status_code == 201:
-                    loc = resp.headers.get("Location", "")
-                    if loc:
-                        return loc.split("/")[-1]
-                    if resp.content:
-                        return resp.json()["data"]["id"]
-            except Exception:
-                continue
-
-        raise RuntimeError("Failed to create playlist.")
+        # Only a rejected route is safe to retry. A timeout or missing ID
+        # can mean the playlist exists but we lost its confirmation.
+        resp = self._req("POST", "/my/playlists", json_data=body)
+        if resp.status_code in {404, 405}:
+            resp = self._req("POST", "/playlists", json_data=body)
+        resp.raise_for_status()
+        if resp.status_code == 201:
+            # Some versions report the ID only in the Location header.
+            path = urlsplit(resp.headers.get("Location", "")).path.rstrip("/")
+            playlist_id = path.rsplit("/", 1)[-1] or (resp.content and resource_id(resp))
+            if playlist_id:
+                return playlist_id
+        raise RuntimeError("Playlist creation unconfirmed. Check your playlists before retrying.")
 
     def list_playlists(self, limit: int = 100) -> list[dict]:
         return [
@@ -170,5 +202,14 @@ class TidalClient(TidalTransport, SearchBackend):
             for page in self._pages(f"/playlists/{playlist_id}/relationships/items")
             for tid in tracks.track_ids(page, "data")
         ]
+        # Keep every playlist occurrence, taking the first linked album per track.
         mapping = tracks.track_albums(self, ids)
         return ids, [mapping[tid][0] for tid in ids if mapping.get(tid)]
+
+
+def resource_id(response):
+    data = response.json()
+    item = data.get("data") if isinstance(data, dict) else None
+    if isinstance(item, dict) and item.get("id"):
+        return str(item["id"])
+    return None

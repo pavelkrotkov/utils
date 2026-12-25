@@ -1,8 +1,10 @@
 """Session defaults, retries and TIDAL pagination."""
 
+import math
 import os
 import time
 import urllib.parse
+from email.utils import parsedate_to_datetime
 
 import requests
 
@@ -32,19 +34,19 @@ class TidalTransport:
             }
         )
 
-    def _send(self, send, *args, retry, web=False, **kwargs):
+    def _send(self, send, *args, retry, web=False, write=False, **kwargs):
         if retry < 0:
             raise ValueError("retry must be nonnegative")
         for attempt in range(retry + 1):
             response = send(*args, timeout=REQUEST_TIMEOUT_SECONDS, **kwargs)
-            delay = retry_delay(response)
+            delay = retry_delay(response, write, attempt)
             if delay is None:
                 # The web fallback and missing resources are handled by callers.
-                if not web and response.status_code >= 400 and response.status_code != 404:
+                if not web and not write and response.status_code != 404:
                     response.raise_for_status()
                 break
             if attempt < retry:
-                time.sleep(delay * (attempt + 1))
+                time.sleep(delay)
         return response
 
     def _req(self, method, path, params=None, json_data=None, retry=2):
@@ -55,6 +57,7 @@ class TidalTransport:
             TIDAL_API_BASE + path,
             params=query,
             json=json_data,
+            write=method.upper() == "POST",
             retry=retry,
         )
 
@@ -69,6 +72,7 @@ class TidalTransport:
         )
 
     def _req_web_v1(self, path, params=None, retry=2):
+        # Web dataApiPath parameters override defaults, including the country.
         query = {
             "countryCode": self.country_code,
             "locale": TIDAL_WEB_LOCALE,
@@ -105,22 +109,31 @@ class TidalTransport:
             path = next_page(base, data.get("links") or {})
 
 
-def retry_delay(response):
+def retry_delay(response, write, attempt):
     if response.status_code == 429:
         value = response.headers.get("Retry-After", "1")
-        return int(value) if str(value).isdecimal() else 1
-    if 500 <= response.status_code < 600:
-        return 1
+        if str(value).isdecimal():
+            return int(value)
+        # Retry-After also accepts an absolute HTTP date.
+        try:
+            return max(0, math.ceil(parsedate_to_datetime(value).timestamp() - time.time()))
+        except (ValueError, TypeError, OverflowError):
+            return 1
+    # A failed POST may already have taken effect. Only replay it on an explicit 429.
+    if not write and 500 <= response.status_code < 600:
+        return attempt + 1
     return None
 
 
 def next_page(base, links):
     link = links.get("next")
     if link:
-        path = link.removeprefix(TIDAL_API_BASE)
+        # API links may be absolute, root-relative, or just a new query.
+        path = link.removeprefix(TIDAL_API_BASE).removeprefix("/v2/")
         if path.startswith("?"):
             return base.split("?")[0] + path
         return "/" + path.lstrip("/")
+    # A cursor alone needs the original limit and filters preserved.
     cursor = (links.get("meta") or {}).get("nextCursor")
     if cursor:
         return (

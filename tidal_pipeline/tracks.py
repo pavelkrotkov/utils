@@ -3,10 +3,13 @@
 from urllib.parse import parse_qsl, urlsplit
 
 
-def records(obj, key):
+def raw_items(obj, key):
     items = obj.get(key) if isinstance(obj, dict) else None
-    if isinstance(items, list):
-        yield from (item for item in items if isinstance(item, dict))
+    return items if isinstance(items, list) else []
+
+
+def records(obj, key):
+    return (item for item in raw_items(obj, key) if isinstance(item, dict))
 
 
 def track_ids(page, key):
@@ -34,6 +37,7 @@ def album_tracks(client, album_id, expected):
 def v1_tracks(client, album_id):
     offset = 0
     total = None
+    seen = set()
     ids = {}
     while total is None or offset < total:
         resp = client._req_v1(
@@ -42,14 +46,20 @@ def v1_tracks(client, album_id):
         if resp.status_code != 200:
             break
         data = resp.json()
-        items = data.get("items") if isinstance(data, dict) else None
-        if not isinstance(items, list) or not items:
+        items = raw_items(data, "items")
+        if not items:
             break
-        ids.update(dict.fromkeys(v1_ids(items)))
+        # Some servers ignore offset and repeat the first page without a total.
+        page = tuple(v1_ids(items))
+        if total is None and page in seen:
+            break
+        seen.add(page)
+        ids.update(dict.fromkeys(page))
         # Offsets count raw items, including duplicates and non-track entries.
         offset += len(items)
-        if total is None:
-            total = data.get("totalNumberOfItems")
+        count = data.get("totalNumberOfItems")
+        if str(count).isdecimal():
+            total = int(count)
     return list(ids)
 
 
@@ -60,6 +70,7 @@ def v1_ids(items):
 
 
 def item_ids(container):
+    # Web lists mix bare tracks with typed wrappers around tracks and videos.
     for entry in records(container, "items"):
         item = entry.get("item")
         if not isinstance(item, dict):
@@ -70,6 +81,7 @@ def item_ids(container):
 
 
 def web_items(doc):
+    # Album pages embed tracks in modules and can also advertise a separate list.
     ids = list(item_ids(doc))
     paths = []
     for row in (doc, *records(doc, "rows")):
@@ -104,12 +116,14 @@ def web_tracks(client, album_id):
 
 def album_ids(item):
     albums = item.get("relationships", {}).get("albums", {}).get("data", [])
+    # Both to-one and to-many relationship shapes occur in track responses.
     if isinstance(albums, dict):
         albums = [albums]
     return [str(a["id"]) for a in albums if isinstance(a, dict) and a.get("id")]
 
 
 def track_albums(client, ids):
+    # Fetch each track once. The caller restores playlist order and duplicates.
     unique = list(dict.fromkeys(ids))
     result = {}
     for start in range(0, len(unique), 50):
