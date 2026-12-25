@@ -413,7 +413,7 @@ uv run ./tidal_match_from_json.py albums.json --train-coverage --training-out ti
 Use `tidal_gramophone.py` for a JSON array of four-element rows containing
 the title, credits with the label in parentheses, cover URL and review URL.
 The interactive importer above retains its own automatic acceptance thresholds.
-Gramophone ranking returns five suggestions per row for manual review.
+Gramophone ranking returns up to five suggestions per row for manual review.
 
 ```bash
 uv run tidal_gramophone.py rows.json search.jsonl --year 2026
@@ -434,6 +434,68 @@ be evaluated. Only full albums among the next two results can move up.
 The default compares 64-bit perceptual hashes and checks borderline cases
 with SSIM. Use `--comparison phash` or `--comparison ssim` for a single method.
 Covers can repeat across releases, so check the work, edition and artists.
+
+Use `--barcodes codes.json` for a mapping of review URLs to trusted
+12–14 digit barcode strings. Leading zeroes matter when storing codes.
+An exact edition takes precedence over fuzzy ranking. Check `review_flags`
+for an unavailable barcode, a possible mismatch or a split release.
+`possible_split_release` lists related EPs for a human completeness check.
+
+#### Booklet sources
+
+Give `tidal_booklets.py` one reviewed recording per line. A search report
+contains several possible albums, so select the recording first. For example,
+
+```json
+{"id":"390036405","title":"Telemann Ino","artists":["Telemann"],"barcode":"761203565825"}
+{"title":"L’extase","artists":["Magdalena Kožená","Mitsuko Uchida"],"catalog":"PTC5187129"}
+{"title":"Canteloube Martucci Diptyque","artists":["Sonya Yoncheva"],"artist_query":"Yoncheva","label_slug":"onyx"}
+```
+
+```bash
+uv run tidal_booklets.py reviewed.jsonl
+uv run tidal_booklets.py reviewed.jsonl --sources booklet-sources.json --offline
+uv run tidal_booklets.py reviewed.jsonl --sources booklet-sources.json --find-pdfs
+uv run tidal_booklets.py reviewed.jsonl --sources booklet-sources.json --gaps
+```
+
+Use `cd_barcode` for a different physical edition and `catalog` for a Naxos
+library code such as `LIN/CKD792`. The script searches eClassical and supported
+publisher catalogues, then reads PDFs in memory. Inspect the title, performers
+and program before accepting a candidate. Missing text can mean a scanned PDF.
+For valid DG (000289486) and ECM (0002894878) barcodes, the search checks Naxos for
+the supplied number and the three preceding catalogue numbers with recalculated
+check digits. These are leads only. Even the right performance may have a
+theatre programme in place of a booklet. A `document_warning` flags possible
+programmes and press releases from first-page text and ranks them last.
+
+For manual review, the script reports retrieval errors and PDFs exceeding 64 MiB,
+512 pages or two million extracted characters. It never edits the notes.
+
+The optional source index maps TIDAL IDs to objects with `url`, `kind`,
+`label` and an optional `barcode`. A review URL can serve as the key for an
+album without a TIDAL ID. Use `pdf`, `reader`, `publisher` or `purchase` for
+booklet sources. A `commentary`, `excerpt` or `radio` link alone remains in
+`--gaps`. For example, this recording has both commentary and a paid booklet.
+
+```json
+{"123": {"kind":"commentary","label":"Notes","url":"https://example.org/notes","booklet_listing":{"kind":"purchase","url":"https://example.org/album"}}}
+```
+
+Use `single_track_listing` for an offer with a track purchase.
+For split releases, supply an `ids` array and map
+every part to the same source. Include the complete list of string IDs as
+`parts` on each indexed entry to reject incomplete sets. Offline lookup reuses these decisions.
+For an NMC catalogue number such as `NMCD288`, the script lists available zero-price booklet variants under `free_checkout`. It checks both the album and booklet SKUs and leaves checkout to the listener.
+
+Supraphon CD barcodes trigger a catalogue search. `single_track_purchase` lists original CD booklets available with a track purchase. Generated A4 profiles are excluded.
+
+`--gaps` emits original rows offline for recordings lacking a digital booklet source. A confirmed purchase listing beside an essay counts as a source.
+
+`--find-pdfs` keeps indirect sources available while searching for a full
+booklet. Reserve `kind` of `pdf` for direct booklet links. Set
+`validation` to `publisher_link_only` when the publisher lists a PDF that
+could not be opened.
 
 #### Evaluation
 

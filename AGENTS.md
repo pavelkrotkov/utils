@@ -21,9 +21,10 @@ Linting (optional):
 - `ruff check .`
 - `ruff format --check .`
 
+Booklet discovery uses Beautiful Soup and PyMuPDF via `uv run tidal_booklets.py`.
 Gramophone cover matching uses Pillow, ImageHash, NumPy and scikit-image locally.
 Run the PEP 723 script with uv. For the optional artwork tests, run
-`uv run --no-project --with requests --with Pillow --with ImageHash --with scikit-image python -B -m unittest discover -p 'test_tidal*.py'`.
+`uv run --no-project --with requests --with beautifulsoup4 --with pymupdf==1.27.2.2 --with Pillow --with ImageHash --with scikit-image python -B -m unittest discover -p 'test_tidal*.py'`.
 
 Python environment setup:
 - Dependencies use PEP 723 and `uv run`; Whisper adds pyannote only for `--diarization`. No manual install needed.
