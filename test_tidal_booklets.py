@@ -327,6 +327,14 @@ class ReleaseTests(unittest.TestCase):
             lookup({"title": "Seasons", "ids": ["2", "1"]}, index, True)["source"], source
         )
 
+    def test_plural_opus_parts(self):
+        row = ["Quartets Op. 18 Nos. 1 & 2", "", "", ""]
+        other = "Quartets Op. 18 Nos. 3 & 4"
+        self.assertEqual(report(1, row, [{"title": other}])["review_flags"], ["check_number"])
+        self.assertTrue(evidence({"title": row[0]}, other)["check_number"])
+        self.assertFalse(evidence({"title": row[0]}, "Op. 18 Nos. 1–3")["check_number"])
+        self.assertFalse(evidence({"title": row[0]}, "Op. 18 No. 1, Op. 18 No. 2")["check_number"])
+
     def test_numbered_sets(self):
         from tidal_pipeline.releases import number_conflict
 

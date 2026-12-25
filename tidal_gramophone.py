@@ -4,7 +4,7 @@
 # ///
 """Rank Gramophone records (title, credits, image URL, review URL) for manual review.
 
-uv run tidal_gramophone.py rows.json hits.jsonl --year 2025
+uv run tidal_gramophone.py rows.json hits.jsonl --year 2025 --barcodes codes.json
 uv run tidal_gramophone.py rows.json hits.jsonl --year 2025 --offline --extra more.jsonl --details details.jsonl --covers covers --comparison combined
 """
 
@@ -145,7 +145,9 @@ def rank(row, cache, year, covers=None, comparison="combined", barcode=None):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("source", type=Path)
     parser.add_argument("cache", type=Path)
     parser.add_argument("--year", type=int, required=True, help="Gramophone selection year")

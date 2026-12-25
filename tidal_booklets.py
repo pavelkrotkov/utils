@@ -4,6 +4,10 @@
 # ///
 """Find booklet candidates for reviewed albums. Output JSON lines for human review.
 
+uv run tidal_booklets.py reviewed.jsonl --sources booklet-sources.json --offline
+uv run tidal_booklets.py reviewed.jsonl --sources booklet-sources.json --find-pdfs
+uv run tidal_booklets.py reviewed.jsonl --sources booklet-sources.json --gaps
+
 Input JSON lines: {"title":"...", "artists":["..."], "barcode":"...", "catalog":"LIN/CKD792"}
 Use a reviewed TIDAL candidate (with barcode), optionally enriched with a physical
 barcode ("cd_barcode") or Naxos label/catalog pair. Never selects a search winner.
@@ -75,7 +79,9 @@ def lookup(row, index, offline, find_pdfs=False):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("input", type=Path)
     parser.add_argument(
         "--sources",
