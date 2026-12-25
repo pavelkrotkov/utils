@@ -101,7 +101,7 @@ class OAuthHandler:
     def refresh_tokens(self, refresh_token: str) -> dict:
         return self._token("refresh", grant_type="refresh_token", refresh_token=refresh_token)
 
-    def _token(self, action, **data):
+    def _token(self, action: str, **data: str) -> dict:
         if not TIDAL_CLIENT_ID:
             raise RuntimeError("TIDAL_CLIENT_ID environment variable is not set.")
         data["client_id"] = TIDAL_CLIENT_ID
@@ -125,7 +125,7 @@ def save_tokens(tokens: dict, file_path: Path) -> None:
     mode = stat.S_IRUSR | stat.S_IWUSR
     fd = os.open(file_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        os.fchmod(fd, mode)
+        os.chmod(file_path, mode)
         json.dump(tokens, stream)
 
 

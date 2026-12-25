@@ -6,8 +6,10 @@ from tidal_pipeline.releases import valid_barcode
 from tidal_pipeline.search_backend import AlbumDetail, AlbumHit
 from tidal_pipeline.serde import parse_string
 
+Included = dict[tuple[str, str], dict]
 
-def _thumbnail(files):
+
+def _thumbnail(files: list) -> str:
     # Aim for the 320px reference used by local cover comparison.
     sizes = {}
     for file in files:
@@ -20,7 +22,7 @@ def _thumbnail(files):
     return sizes[min(sizes)] if sizes else ""
 
 
-def _barcode_hits(data, code):
+def _barcode_hits(data: dict, code: str) -> list[AlbumHit]:
     included = _included(data)
     hits = []
     for item in data["data"]:
@@ -32,7 +34,7 @@ def _barcode_hits(data, code):
     return hits
 
 
-def _included(data):
+def _included(data: dict) -> Included:
     items = data.get("included", [])
     if not isinstance(items, list):
         raise ValueError("Expected a TIDAL included list")
@@ -42,7 +44,7 @@ def _included(data):
         raise ValueError("Unexpected included TIDAL resource") from exc
 
 
-def _search_hits(data, search_node, limit):
+def _search_hits(data: dict, search_node: dict, limit: int) -> list[AlbumHit]:
     included = _included(data)
     # Preserve the search ranking, independent of the included resource order.
     albums = search_node.get("relationships", {}).get("albums", {}).get("data", [])
@@ -53,7 +55,7 @@ def _search_hits(data, search_node, limit):
     ]
 
 
-def _cover_url(covers, included):
+def _cover_url(covers: list, included: Included) -> str:
     for cover in covers:
         art = included.get(("artworks", cover.get("id")), {}).get("attributes", {})
         if art.get("mediaType") == "IMAGE":
@@ -63,7 +65,7 @@ def _cover_url(covers, included):
     return ""
 
 
-def _album_hit(item, included):
+def _album_hit(item: dict, included: Included) -> AlbumHit:
     attr = item.get("attributes", {})
     rel = item.get("relationships") or {}
     artists = [
@@ -82,7 +84,7 @@ def _album_hit(item, included):
     )
 
 
-def details(data):
+def details(data: dict) -> AlbumDetail | None:
     item = data.get("data")
     if not item or item.get("type") != "albums":
         return None

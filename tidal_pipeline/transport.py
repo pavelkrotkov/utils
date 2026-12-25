@@ -4,7 +4,9 @@ import math
 import os
 import time
 import urllib.parse
+from collections.abc import Callable, Iterator
 from email.utils import parsedate_to_datetime
+from typing import Any
 
 import requests
 
@@ -34,7 +36,15 @@ class TidalTransport:
             }
         )
 
-    def _send(self, send, *args, retry, web=False, write=False, **kwargs):
+    def _send(
+        self,
+        send: Callable[..., requests.Response],
+        *args: str,
+        retry: int,
+        web: bool = False,
+        write: bool = False,
+        **kwargs: Any,
+    ) -> requests.Response:
         if retry < 0:
             raise ValueError("retry must be nonnegative")
         for attempt in range(retry + 1):
@@ -49,7 +59,14 @@ class TidalTransport:
                 time.sleep(delay)
         return response
 
-    def _req(self, method, path, params=None, json_data=None, retry=2):
+    def _req(
+        self,
+        method: str,
+        path: str,
+        params: dict | None = None,
+        json_data: dict | None = None,
+        retry: int = 2,
+    ) -> requests.Response:
         query = {**(params or {}), "countryCode": self.country_code}
         return self._send(
             self.session.request,
@@ -61,7 +78,9 @@ class TidalTransport:
             retry=retry,
         )
 
-    def _req_v1(self, path, params=None, retry=2):
+    def _req_v1(
+        self, path: str, params: dict[str, str] | None = None, retry: int = 2
+    ) -> requests.Response:
         query = {**(params or {}), "countryCode": self.country_code}
         return self._send(
             self.session.get,
@@ -71,7 +90,9 @@ class TidalTransport:
             retry=retry,
         )
 
-    def _req_web_v1(self, path, params=None, retry=2):
+    def _req_web_v1(
+        self, path: str, params: dict[str, str] | None = None, retry: int = 2
+    ) -> requests.Response:
         # Web dataApiPath parameters override defaults, including the country.
         query = {
             "countryCode": self.country_code,
@@ -95,7 +116,7 @@ class TidalTransport:
             web=True,
         )
 
-    def _pages(self, base, params=None):
+    def _pages(self, base: str, params: dict | None = None) -> Iterator[dict]:
         """Follow V2 next links or cursors once per page, always on the configured API host."""
         path = base
         seen = set()
@@ -109,7 +130,7 @@ class TidalTransport:
             path = next_page(base, data.get("links") or {})
 
 
-def retry_delay(response, write, attempt):
+def retry_delay(response: requests.Response, write: bool, attempt: int) -> int | None:
     if response.status_code == 429:
         value = response.headers.get("Retry-After", "1")
         if str(value).isdecimal():
@@ -125,7 +146,7 @@ def retry_delay(response, write, attempt):
     return None
 
 
-def next_page(base, links):
+def next_page(base: str, links: dict) -> str | None:
     link = links.get("next")
     if link:
         # API links may be absolute, root-relative, or just a new query.

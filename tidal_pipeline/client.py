@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
+from requests import Response
+
 from tidal_pipeline import catalog, tracks
 from tidal_pipeline.auth import (
     REQUEST_TIMEOUT_SECONDS,
@@ -184,7 +186,7 @@ class TidalClient(TidalTransport, SearchBackend):
         if resp.status_code == 201:
             # Some versions report the ID only in the Location header.
             path = urlsplit(resp.headers.get("Location", "")).path.rstrip("/")
-            playlist_id = path.rsplit("/", 1)[-1] or (resp.content and resource_id(resp))
+            playlist_id = path.rsplit("/", 1)[-1] or (resource_id(resp) if resp.content else None)
             if playlist_id:
                 return playlist_id
         raise RuntimeError("Playlist creation unconfirmed. Check your playlists before retrying.")
@@ -207,7 +209,7 @@ class TidalClient(TidalTransport, SearchBackend):
         return ids, [mapping[tid][0] for tid in ids if mapping.get(tid)]
 
 
-def resource_id(response):
+def resource_id(response: Response) -> str | None:
     data = response.json()
     item = data.get("data") if isinstance(data, dict) else None
     if isinstance(item, dict) and item.get("id"):

@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import requests
 
-from tidal_pipeline.client import OAuthHandler, TidalClient, get_valid_token
+from tidal_pipeline.client import OAuthHandler, TidalClient, get_valid_token, save_tokens
 from tidal_pipeline.transport import TIDAL_API_BASE
 
 
@@ -138,6 +138,19 @@ class ClientTests(unittest.TestCase):
             wire = b"".join(call.args[0] for call in request.sendall.call_args_list)
             self.assertTrue(wire.startswith(b"HTTP/1.0 400"))
             self.assertIn(b"\r\n\r\n", wire)
+
+    @patch("tidal_pipeline.auth.os.chmod")
+    @patch("tidal_pipeline.auth.os.fdopen")
+    @patch("tidal_pipeline.auth.os.open", return_value=42)
+    @patch("pathlib.Path.mkdir")
+    def test_token_permissions_before_write(self, mkdir, create, fdopen, chmod):
+        path = Path("unused")
+        stream = fdopen.return_value.__enter__.return_value
+        chmod.side_effect = lambda *_: stream.write.assert_not_called()
+        save_tokens({"access_token": "new"}, path)
+        chmod.assert_called_once_with(path, 0o600)
+        self.assertEqual(create.call_args.args[2], 0o600)
+        self.assertTrue(stream.write.called)
 
     def test_collection_uses_response_id(self):
         self.session.request.side_effect = [

@@ -1,24 +1,27 @@
 """Ordered album and playlist track lookup across the three TIDAL APIs."""
 
+from collections.abc import Iterator
 from urllib.parse import parse_qsl, urlsplit
 
+from tidal_pipeline.transport import TidalTransport
 
-def raw_items(obj, key):
+
+def raw_items(obj: object, key: str) -> list:
     items = obj.get(key) if isinstance(obj, dict) else None
     return items if isinstance(items, list) else []
 
 
-def records(obj, key):
+def records(obj: object, key: str) -> Iterator[dict]:
     return (item for item in raw_items(obj, key) if isinstance(item, dict))
 
 
-def track_ids(page, key):
+def track_ids(page: dict, key: str) -> Iterator[str]:
     for item in records(page, key):
         if item.get("type") == "tracks" and item.get("id"):
             yield str(item["id"])
 
 
-def album_tracks(client, album_id, expected):
+def album_tracks(client: TidalTransport, album_id: str, expected: int | None) -> list[str]:
     ids = {}
     for page in client._pages(f"/albums/{album_id}/relationships/items", {"include": "items"}):
         for key in ("data", "included"):
@@ -34,7 +37,7 @@ def album_tracks(client, album_id, expected):
     return best
 
 
-def v1_tracks(client, album_id):
+def v1_tracks(client: TidalTransport, album_id: str) -> list[str]:
     offset = 0
     total = None
     seen = set()
@@ -63,13 +66,13 @@ def v1_tracks(client, album_id):
     return list(ids)
 
 
-def v1_ids(items):
+def v1_ids(items: list) -> Iterator[str]:
     for item in items:
         if isinstance(item, dict) and item.get("id") is not None:
             yield str(item["id"])
 
 
-def item_ids(container):
+def item_ids(container: dict) -> Iterator[str]:
     # Web lists mix bare tracks with typed wrappers around tracks and videos.
     for entry in records(container, "items"):
         item = entry.get("item")
@@ -80,7 +83,7 @@ def item_ids(container):
             yield str(item["id"])
 
 
-def web_items(doc):
+def web_items(doc: dict) -> tuple[list[str], list[str]]:
     # Album pages embed tracks in modules and can also advertise a separate list.
     ids = list(item_ids(doc))
     paths = []
@@ -97,7 +100,7 @@ def web_items(doc):
     return ids, paths
 
 
-def web_tracks(client, album_id):
+def web_tracks(client: TidalTransport, album_id: str) -> list[str]:
     resp = client._req_web_v1("/pages/album", params={"albumId": str(album_id)})
     if resp.status_code != 200:
         return []
@@ -114,7 +117,7 @@ def web_tracks(client, album_id):
     return list(dict.fromkeys(ids))
 
 
-def album_ids(item):
+def album_ids(item: dict) -> list[str]:
     albums = item.get("relationships", {}).get("albums", {}).get("data", [])
     # Both to-one and to-many relationship shapes occur in track responses.
     if isinstance(albums, dict):
@@ -122,7 +125,7 @@ def album_ids(item):
     return [str(a["id"]) for a in albums if isinstance(a, dict) and a.get("id")]
 
 
-def track_albums(client, ids):
+def track_albums(client: TidalTransport, ids: list[str]) -> dict[str, list[str]]:
     # Fetch each track once. The caller restores playlist order and duplicates.
     unique = list(dict.fromkeys(ids))
     result = {}
