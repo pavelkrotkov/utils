@@ -76,6 +76,10 @@ def test_batch(tmp_path):
         original = protected_path.read_bytes()
         assert run(protected_path, "old", "New") == 2
         assert protected_path.read_bytes() == original
+        marked_path = protected_path.rename(tmp_path / f"{kind} (Old).pdf")
+        assert run(marked_path, "old", "") == 2
+        assert not marked_path.exists()
+        assert protected_path.read_bytes() == original
 
 
 def test_watermarks(tmp_path):
