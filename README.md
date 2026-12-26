@@ -343,9 +343,11 @@ around a whole match are included, so deleting `mark` removes `( mark )` too.
 alone renames the file. Extensions stay intact. An empty stem or a name collision
 leaves the original untouched. Matching ignores case and treats
 punctuation literally. Use `""` to delete. EPUB matches can span inline tags.
-PDF matches must fit one horizontal line of selectable text. For linked, invisible or rotated matches, the filename still changes, but the
-PDF contents stay untouched. The command reports the skipped edit and exits with code 2. Fonts are approximate
-and longer replacements shrink to fit. Check the result visually.
+PDF matches must fit one horizontal line of selectable text. For linked,
+invisible or rotated matches, the filename still changes, but the PDF contents
+stay untouched. The command reports the skipped edit and exits with code 2.
+Fonts are approximate and longer replacements shrink to fit. Check the result
+visually.
 
 Exit codes are 0 for changes, 1 for no matches and 2 for errors. A failed file
 doesn't stop the batch or undo successful edits.
