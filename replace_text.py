@@ -111,6 +111,10 @@ def replacement_font(flags, new):
     raise ValueError("Unsupported character in replacement")
 
 
+class ProtectedMatch(ValueError):
+    """The original PDF can be renamed but its contents must stay intact."""
+
+
 def pdf(src_path, dst_path, pattern, new):
     count = 0
     flags = fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES
@@ -127,15 +131,17 @@ def pdf(src_path, dst_path, pattern, new):
                     chars = [(c, s) for s in line["spans"] for c in s["chars"]]
                     for m in pattern.finditer("".join(c["c"] for c, _ in chars)):
                         if tuple(line["dir"]) != (1, 0):
-                            raise ValueError(f"Rotated match on page {page.number + 1}")
+                            raise ProtectedMatch(f"Rotated match on page {page.number + 1}")
                         first, span = chars[m.start()]
                         box = fitz.Rect(first["bbox"])
                         for char, style in chars[m.start() : m.end()]:
                             if not style["alpha"] or not (style["char_flags"] & 0x18):
-                                raise ValueError(f"Invisible text match on page {page.number + 1}")
+                                raise ProtectedMatch(
+                                    f"Invisible text match on page {page.number + 1}"
+                                )
                             box |= fitz.Rect(char["bbox"])
                         if any(box.intersects(link) for link in links):
-                            raise ValueError(f"Linked text match on page {page.number + 1}")
+                            raise ProtectedMatch(f"Linked text match on page {page.number + 1}")
                         # Only touch the middle of the glyphs to spare adjacent lines.
                         left = fitz.Rect(first["bbox"]).width * 0.4
                         right = fitz.Rect(chars[m.end() - 1][0]["bbox"]).width * 0.4
@@ -199,7 +205,14 @@ def edit_file(target_path, pattern, name_pattern, new):
     )
     with tempfile.TemporaryDirectory(dir=target_path.parent) as tmp:
         scratch_path = Path(tmp) / target_path.name
-        count = edit(target_path, scratch_path, pattern, new)
+        skipped = None
+        try:
+            count = edit(target_path, scratch_path, pattern, new)
+        except ProtectedMatch as exc:
+            if not rename:
+                raise
+            skipped = str(exc)
+            count = 0
         if count:
             verify_output(target_path, scratch_path)
             shutil.copymode(target_path, scratch_path)
@@ -212,7 +225,7 @@ def edit_file(target_path, pattern, name_pattern, new):
                 target_path.rename(dest_path)
             if count:
                 scratch_path.replace(dest_path)
-    return count, dest_path
+    return count, dest_path, skipped
 
 
 def verify_output(target_path, scratch_path):
@@ -269,8 +282,15 @@ def main(argv=None):
             if resolved_path in seen:
                 continue
             seen.add(resolved_path)
-            count, dest_path = edit_file(resolved_path, pattern, name_pattern, args.new)
+            count, dest_path, skipped = edit_file(resolved_path, pattern, name_pattern, args.new)
             seen.add(dest_path)
+            if skipped:
+                failed = True
+                print(
+                    f"{src_path} → {dest_path.name}: contents unchanged ({skipped})",
+                    file=sys.stderr,
+                )
+                continue
             total += count + (dest_path.name != resolved_path.name)
             print(
                 f"{src_path}: {count} text replacement(s)"
