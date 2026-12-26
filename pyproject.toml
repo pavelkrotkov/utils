@@ -40,12 +40,12 @@ dev = [
     "pre-commit>=4.7.0",
     # Test-only: exercises the pypdf-backed paths of pdf_page_selection.
     # Converters still declare pypdf per-script via PEP 723.
-    "pypdf>=7.4.0",
+    "pypdf>=7.4.2",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
-    "ruff>=0.17.7",
-    "ty>=1.4.0",
-    "pymupdf==2.2",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
+    "pymupdf==2.3",
 ]
 
 [tool.ty.src]
